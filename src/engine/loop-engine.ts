@@ -6,7 +6,7 @@ import type { ResolvedConfig } from "../config";
 import type { EngineEvent, GateDecision, PathId, RunId, RunRecord, StateId, StepEvent, StepResult, StepRunner, StepSpec, Tier } from "../types";
 import type { Ledger } from "./ledger";
 import { chainFor, PATHS, type PathDef } from "./paths";
-import { extractAcceptanceCommands, parseUnchecked, tick } from "./tasks";
+import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, tick } from "./tasks";
 import { masksExitCode } from "../agent/step-runner";
 
 export interface ResourceProvider {
@@ -42,7 +42,7 @@ export interface EngineDeps {
 const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
   CLARIFY: "澄清需求：就模糊点向用户提问（每行以 ❓ 开头），无问题则产出理解摘要",
   DESIGN: "写 design.md（动机与范围/技术方案/行为契约），保存到运行目录",
-  PLAN: "基于 design.md 写 tasks.md（原子任务清单，每任务含验收命令；验收命令须可失败——优先裸命令（npm test/grep -q/diff），管道末段须为可断言命令（grep/test/diff/jq 等），echo/true/$(…)/末段 head|tail 管道会被机器剔除）",
+  PLAN: "基于 design.md 写 tasks.md（原子任务清单，每个任务一行以 `- [ ] ` 开头、行内含文件/步骤/验收命令——引擎按 `- [ ]` 行逐任务驱动 IMPLEMENT，无此格式不被接受；验收命令须可失败——优先裸命令（npm test/grep -q/diff），管道末段须为可断言命令（grep/test/diff/jq 等），echo/true/$(…)/末段 head|tail 管道会被机器剔除）",
   IMPLEMENT: "按 tasks.md 逐任务实现（TDD：先红后绿），完成后在 tasks.md 勾销",
   VERIFY: "运行项目验证命令（测试/构建/lint），逐条记录命令与 exit code。证据纪律：evidence 只能包含本步用 bash 工具真实逐条执行的命令——用 read 查看文件不算执行（要看内容就跑 cat）；探索性复合命令（含 ; 或 || 或 $(）不要写进 evidence，需要验证就单独重跑该命令",
   REPRODUCE: "复现 bug：给出最小复现步骤与证据",
@@ -70,6 +70,7 @@ export class LoopEngine {
   private setupAbort: AbortController | null = null; // 依赖引导（worktreeSetup）执行中的中断控制器（日常手感#2）
   private setupDone: Promise<boolean> | null = null; // 引导续体（含中断落账）——stop 委托给它并等待，保证单写者
   private runUsage = new Map<RunId, { input: number; output: number }>(); // 全程用量聚合（日常手感#4：run_done 携带总账）
+  private machineFail = new Map<RunId, string>(); // 机器校验失败原因（当前唯一生产者：PLAN 产物校验）——注入重试指令，drive 的 ok 分支清除；与「模型自报失败」区分：这是引擎判的
   private pendingSessionIds = new Map<RunId, string[]>(); // 待落账的本步会话 id（#runStep 收集，drive 层单写者落账——与 runUsage 同模式）
 
   constructor(private deps: EngineDeps) {}
@@ -85,6 +86,7 @@ export class LoopEngine {
       this.lastSum.delete(e.runId);
       this.parentCtx.delete(e.runId);
       this.runUsage.delete(e.runId);
+      this.machineFail.delete(e.runId);
       // 注意：pendingSessionIds 不在此回收——它是「待落账」而非「运行时上下文」：run_stopped 可能早于 drive 的
       // 最后一次写（Q&A 挂起期间 stop：事件已发、drive 仍挂在 ask 上），此处删会把本步会话 id 丢掉。由 #driveLoop finally 清理。
     }
@@ -472,6 +474,7 @@ export class LoopEngine {
       }
       if (result.ok) {
         this.lastSum.set(runId, result.summary);
+        this.machineFail.delete(runId); // 机器校验缺陷已被修正（或状态已推进），不再注入后续指令
         if (result.usage) {
           // 日常手感#4：全程用量聚合（IMPLEMENT 多任务已在 #runWorkState 合并；此处按状态累加）
           const u = this.runUsage.get(runId) ?? { input: 0, output: 0 };
@@ -534,11 +537,19 @@ export class LoopEngine {
         return this.#runStep(runDir, runId, def, state, request, worktree, undefined, tier, pinned);
       }
     }
+    if (state === "PLAN") return this.#runPlan(runDir, runId, def, request, worktree, tier);
     if (state !== "IMPLEMENT") return this.#runStep(runDir, runId, def, state, request, worktree, undefined, tier);
     const tasksPath = join(runDir, "tasks.md");
     if (!existsSync(tasksPath)) return this.#runStep(runDir, runId, def, state, request, worktree, undefined, tier); // 无任务清单则单步（鲁棒降级）
     let tasksMd = readFileSync(tasksPath, "utf8");
-    const tasks = parseUnchecked(tasksMd);
+    let tasks = parseUnchecked(tasksMd);
+    if (tasks.length === 0 && !hasCheckboxTasks(tasksMd)) {
+      // IMPLEMENT 入口三态：有 `[ ]`→逐任务；仅 `[x]`→已完成；皆无→格式不契约（正常路径已被 PLAN 校验拦截，此处覆盖 resume/人工编辑/旧 run）
+      const repaired = await this.#repairTasksFormat(runDir, runId, def, request, worktree, tier);
+      if (repaired) return repaired; // 修复步失败，或重写后仍无 `- [ ]` 行（fail 扣 budget，有界不无限修）
+      tasksMd = readFileSync(tasksPath, "utf8");
+      tasks = parseUnchecked(tasksMd);
+    }
     if (tasks.length === 0) return { ok: true, summary: "任务清单已全部勾选", artifacts: ["tasks.md"], evidence: [] };
     let last: StepResult = { ok: true, summary: "", artifacts: ["tasks.md"], evidence: [] };
     let usage: { input: number; output: number } | undefined; // T38/D6：逐任务用量聚合
@@ -559,6 +570,28 @@ export class LoopEngine {
       }
     }
     return { ok: true, summary: `完成 ${tasks.length} 个任务`, artifacts: ["tasks.md"], evidence: last.evidence, ...(usage ? { usage } : {}) };
+  }
+
+  /** PLAN 产物机器校验（台账 1107 复盘）：tasks.md 存在却无 `- [ ]` 行（模型写成「## 任务 N」标题式）= 格式不契约，
+   *  不得放行到 IMPLEMENT——旧版 parseUnchecked=0 被当作「全部勾完」，IMPLEMENT 3ms 零工作 ok:true 自我放行。
+   *  缺陷按普通 step_fail 扣 budget（有界），原因注入重试指令；文件不存在仍走 IMPLEMENT 的「无清单则单步」鲁棒降级（既有契约，测试①依赖）。 */
+  async #runPlan(runDir: string, runId: RunId, def: PathDef, request: string, worktree: string | undefined, tier: Tier | undefined): Promise<StepResult> {
+    const r = await this.#runStep(runDir, runId, def, "PLAN", request, worktree, undefined, tier);
+    if (!r.ok) return r;
+    const defect = planDefect(runDir);
+    if (!defect) return r;
+    this.machineFail.set(runId, defect);
+    this.#emit({ type: "run_warning", runId, note: `PLAN 产物校验失败：${defect}` });
+    return { ok: false, summary: defect, artifacts: [], evidence: r.evidence };
+  }
+
+  /** IMPLEMENT 入口格式修复：跑一步只重写 tasks.md（不改代码）。返回 null = 已修复可继续逐任务；返回 StepResult = 修复步失败或重写无效（fail）。 */
+  async #repairTasksFormat(runDir: string, runId: RunId, def: PathDef, request: string, worktree: string | undefined, tier: Tier | undefined): Promise<StepResult | null> {
+    this.#emit({ type: "run_warning", runId, note: `IMPLEMENT 入口校验：${TASKS_FORMAT_DEFECT}——先重写清单再实施` });
+    const fix = await this.#runStep(runDir, runId, def, "IMPLEMENT", request, worktree, `# ${TASKS_FORMAT_DEFECT}。先把 tasks.md 重写为该格式（保留原有任务内容与验收命令，不改代码），不要做其他事`, tier);
+    if (!fix.ok) return fix;
+    if (parseUnchecked(readFileSync(join(runDir, "tasks.md"), "utf8")).length > 0) return null;
+    return { ok: false, summary: `${TASKS_FORMAT_DEFECT}（重写后仍无 \`- [ ]\` 行）`, artifacts: [], evidence: fix.evidence };
   }
 
   /** 工作态执行：含内联问答（Q&A 重试不扣 budget）。 */
@@ -642,6 +675,7 @@ export class LoopEngine {
 
   async #instruction(state: StateId, runId: RunId, request: string, runDir: string, tier?: Tier, def?: PathDef): Promise<string> {
     const steering = (this.steering.get(runId) ?? []).join("\n");
+    const machineFail = this.machineFail.get(runId); // 引擎判的产物缺陷（当前仅 PLAN 校验）：重试指令必须说明，否则模型盲重跑
     this.steering.set(runId, []);
     const qa = this.qa.get(runId) ?? "";
     const parent = this.parentCtx.get(runId);
@@ -671,6 +705,7 @@ export class LoopEngine {
       parent ? `# 前轮上下文（承接 run，契约 24）\n前轮需求：${parent.request}\n前轮产物目录：${parent.runDir}——先读再动手${followupHint ? `；${followupHint}` : ""}` : "",
       recent.length ? `# 近期会话背景（滚动摘要，参考）\n${recent.join("\n")}` : "",
       steering ? `# 用户新指示（steering）\n${steering}` : "",
+      machineFail ? `# 上一步机器校验失败（必须修正）：${machineFail}` : "",
       tier === "t2" && state === "DESIGN" ? "# T2 高风险（契约 20）：design.md 必须含「回滚预案」节——失败如何回退、影响面与止血步骤" : "",
       tier === "t2" && state === "REVIEW" ? "# T2 高风险（契约 20）：审查在 spec/quality 两轴外增加安全轴——认证/鉴权/加密/注入/越权/敏感信息泄露" : "",
       ARTIFACT_STATES.has(state) ? "# 产物文档标题用简短动宾短语概括目标（≤12字），禁止照抄需求原话" : "",
@@ -687,4 +722,11 @@ export class LoopEngine {
 export function fmtUsage(u: { input: number; output: number }): string {
   const k = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n));
   return `in ${k(u.input)}/out ${k(u.output)} tok`;
+}
+
+/** PLAN 产物校验：tasks.md 存在但无 checkbox 任务行 → 缺陷描述；否则 null（不存在 = 单步降级，非缺陷） */
+function planDefect(runDir: string): string | null {
+  const p = join(runDir, "tasks.md");
+  if (!existsSync(p)) return null;
+  return hasCheckboxTasks(readFileSync(p, "utf8")) ? null : TASKS_FORMAT_DEFECT;
 }

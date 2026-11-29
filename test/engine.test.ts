@@ -952,4 +952,108 @@ describe("IMPLEMENT 逐任务循环", () => {
     await Promise.all([startP, resumeP]);
     expect(calls.length).toBe(callsAfterResume); // 旧 drive 复活会多一次 runner.run → 这里红
   });
+
+  it("㊶ PLAN 产物机器校验（台账 1107 复盘）：tasks.md 存在却无 `- [ ]` 行（「## 任务 N」标题式）→ PLAN fail 携精确原因 + run_warning，重试指令注入原因；重试成功后不泄漏到后续状态", async () => {
+    const w = makeWorld((spec, n) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "PLAN") {
+        // 第一次：真实台账形态（标题 + bullet 步骤 + 验收段，零 checkbox）；第二次：契约格式
+        writeFileSync(
+          join(runDir, "tasks.md"),
+          n === 1 ? "# 落地·任务清单\n## 任务 1 · 核心\n- 修改 src/a.ts\n**验收**：`npm test`\n## 任务 2 · 守卫\n- 修改 src/b.ts\n" : "# 任务\n- [ ] T1 核心\n- [ ] T2 守卫\n",
+        );
+        return { result: ok(["tasks.md"]) };
+      }
+      if (spec.state === "IMPLEMENT") return { result: ok([]) };
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", "x");
+    await engine.decide(runId, { kind: "approve" }); // 过 GATE_DESIGN：PLAN fail→重试 ok→IMPLEMENT 逐任务→停 GATE_MR
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" });
+    const plans = w.runner.calls.filter((c) => c.state === "PLAN");
+    expect(plans).toHaveLength(2);
+    expect(plans[1].instruction).toContain("机器校验失败");
+    expect(plans[1].instruction).toContain("`- [ ]`");
+    expect(plans[1].instruction).toContain("每个任务一行");
+    const warns = w.events.filter((e) => e.type === "run_warning").map((e) => (e as { note: string }).note);
+    expect(warns.some((n) => n.startsWith("PLAN 产物校验失败"))).toBe(true);
+    const runDir = join(w.projectRoot, ".genpi", "runs", runId);
+    const history = readFileSync(join(runDir, "phase-history.jsonl"), "utf8");
+    expect(history).toContain('"event":"step_fail"');
+    expect(history).toContain("`- [ ]`");
+    const impl = w.runner.calls.filter((c) => c.state === "IMPLEMENT");
+    expect(impl).toHaveLength(2);
+    expect(impl[0].instruction).toContain("# 本任务\nT1 核心");
+    expect(impl.every((c) => !c.instruction.includes("机器校验失败"))).toBe(true); // 缺陷修正后不泄漏
+    expect(JSON.parse(readFileSync(join(runDir, "run.json"), "utf8")).budget.PLAN).toBeUndefined(); // 成功即重置（契约 6）
+  });
+
+  it("㊷ IMPLEMENT 入口三态：resume/人工编辑路径下 tasks.md 无 checkbox 行→先跑一步只重写清单（不改代码）再逐任务——零工作 ok:true 放行不再可能", async () => {
+    let phase: "valid" | "repair" = "valid";
+    const w = makeWorld((spec) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "PLAN") {
+        writeFileSync(join(runDir, "tasks.md"), "# 任务\n- [ ] T1\n- [ ] T2\n");
+        return { result: ok(["tasks.md"]) };
+      }
+      if (spec.state === "IMPLEMENT") {
+        if (phase === "valid") return { result: { ok: false, aborted: true, summary: "用户中断", artifacts: [], evidence: [] } }; // 首任务即中断→stopped
+        if (spec.instruction.includes("重写")) {
+          writeFileSync(join(runDir, "tasks.md"), "# 任务\n- [ ] T1\n- [ ] T2\n");
+          return { result: ok(["tasks.md"]) };
+        }
+        return { result: ok([]) };
+      }
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", "x");
+    await engine.decide(runId, { kind: "approve" });
+    const runDir = join(w.projectRoot, ".genpi", "runs", runId);
+    const rec0 = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    expect(rec0.status).toBe("stopped");
+    expect(rec0.currentState).toBe("IMPLEMENT");
+    writeFileSync(join(runDir, "tasks.md"), "# 任务\n## 任务 1 · 核心\n- 修改 a.ts\n**验收**：`npm test`\n"); // 人工改成标题式
+    phase = "repair";
+    await engine.resume(runId);
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" });
+    const afterResume = w.runner.calls.filter((c) => c.state === "IMPLEMENT").slice(1);
+    expect(afterResume).toHaveLength(3); // 1 重写 + 2 任务
+    expect(afterResume[0].instruction).toContain("重写");
+    expect(afterResume[0].instruction).not.toContain("# 本任务");
+    expect(afterResume[1].instruction).toContain("# 本任务\nT1");
+    expect(afterResume[2].instruction).toContain("# 本任务\nT2");
+    expect(w.events.some((e) => e.type === "run_warning" && (e as { note: string }).note.startsWith("IMPLEMENT 入口校验"))).toBe(true);
+  });
+
+  it("㊸ IMPLEMENT 入口重写无效→fail 扣 budget，修复尝试有界（= budget），不无限修", async () => {
+    const w = makeWorld((spec, n) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "PLAN") {
+        writeFileSync(join(runDir, "tasks.md"), "# 任务\n- [ ] T1\n");
+        return { result: ok(["tasks.md"]) };
+      }
+      if (spec.state === "IMPLEMENT") {
+        if (n === 1) return { result: { ok: false, aborted: true, summary: "用户中断", artifacts: [], evidence: [] } };
+        writeFileSync(join(runDir, "tasks.md"), "## 任务 1\n- 还是标题式\n"); // 重写步跑了但没按格式
+        return { result: ok(["tasks.md"]) };
+      }
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", "x");
+    await engine.decide(runId, { kind: "approve" });
+    const runDir = join(w.projectRoot, ".genpi", "runs", runId);
+    writeFileSync(join(runDir, "tasks.md"), "## 任务 1\n- 标题式\n");
+    await engine.resume(runId);
+    const rec = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    expect(rec.status).toBe("stopped");
+    expect(rec.currentState).toBe("IMPLEMENT"); // 从未推进
+    expect(w.runner.calls.filter((c) => c.state === "IMPLEMENT")).toHaveLength(4); // 1 中断 + 3 次修复尝试（= budget）
+    const history = readFileSync(join(runDir, "phase-history.jsonl"), "utf8");
+    expect(history.match(/重写后仍无/g)?.length).toBe(3);
+    const stopped = w.events.find((e) => e.type === "run_stopped" && (e as { reason: string }).reason.includes("fail budget"));
+    expect(stopped).toBeTruthy();
+  });
 });

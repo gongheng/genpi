@@ -7,6 +7,14 @@ export interface ParsedTask {
 }
 
 const UNCHECKED = /^(\s*[-*]\s+)\[ \]\s*(.+)$/;
+const CHECKBOX_ANY = /^\s*[-*]\s+\[[ xX]\]/;
+/** tasks.md 格式契约（PLAN 状态指令 / plan.md / 引擎校验三处共用同一措辞，避免契约漂移） */
+export const TASKS_FORMAT_DEFECT = "tasks.md 无 `- [ ]` 任务行（每个任务一行「- [ ] 描述（含验收命令）」）";
+
+/** 是否存在 checkbox 任务行（已勾或未勾）——区分「全部勾完」与「零可解析任务（格式不契约，如「## 任务 N」标题式）」。 */
+export function hasCheckboxTasks(tasksMd: string): boolean {
+  return tasksMd.split("\n").some((line) => CHECKBOX_ANY.test(line));
+}
 
 /** 提取未勾选任务（保持文件顺序）。 */
 export function parseUnchecked(tasksMd: string): ParsedTask[] {
