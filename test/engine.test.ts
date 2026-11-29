@@ -891,4 +891,20 @@ describe("IMPLEMENT 逐任务循环", () => {
 
     await expect(engine.discard(runId, "终态幂等守卫")).rejects.toThrow("不可丢弃"); // rejected：不可再丢
   });
+  it("㊴ sessionIds 落账（审计索引）：StepResult.sessionId → run.sessionIds 去重追加，成败均收", async () => {
+    const w = makeWorld((spec, n) => {
+      if (spec.state === "CLARIFY" && n === 1) return { questions: ["发布时区按什么算？"], result: { ...ok(), sessionId: "sid-clarify-1" } };
+      if (spec.state === "CLARIFY") return { result: { ...ok(), sessionId: "sid-clarify-2" } };
+      if (spec.state === "DESIGN") return { result: { ...ok(["design.md"]), sessionId: "sid-design" } };
+      return { result: { ...ok(), sessionId: "sid-shared" } }; // 多步同一 id → 去重
+    });
+    const runId = await new LoopEngine(w.deps).start("feature", w.request); // 停在 GATE_DESIGN
+    const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { sessionIds: string[] };
+    expect(rec.sessionIds).toEqual(["sid-clarify-1", "sid-clarify-2", "sid-design"]); // 发生序，无重复
+    const w2 = makeWorld(() => ({ result: { ...fail, sessionId: "sid-fail" } })); // 失败步也收：审计不依赖成败
+    const rid2 = await new LoopEngine(w2.deps).start("research", "失败也索引"); // 单步失败→budget 耗尽 stopped
+    const rec2 = JSON.parse(readFileSync(join(w2.projectRoot, ".genpi", "runs", rid2, "run.json"), "utf8")) as { sessionIds: string[]; status: string };
+    expect(rec2.status).toBe("stopped");
+    expect(rec2.sessionIds).toContain("sid-fail");
+  });
 });

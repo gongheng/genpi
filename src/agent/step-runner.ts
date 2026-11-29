@@ -14,6 +14,8 @@ export interface SessionLike {
   dispose(): void;
   abort?(): void;
   readonly id?: string;
+  /** pi 会话 id（审计索引：转录文件 <ts>_<sessionId>.jsonl）——SDK AgentSession 经 sessionManager.getSessionId() 暴露；fake 会话可省略 */
+  getSessionId?(): string;
 }
 
 export type SessionFactory = (
@@ -126,7 +128,8 @@ function buildSessionFactory(): SessionFactory {
   session.setActiveToolsByName([...session.getActiveToolNames(), "codemode"]);
   // SAFETY: SDK AgentSession 结构满足 SessionLike（prompt/subscribe/getLastAssistantText/dispose/abort），
   // 历史验证于 step-runner 测试——双 cast 仅抹平 SDK 类型参数差异，运行时形状一致。
-  return session as unknown as SessionLike;
+  // sessionId 经 sessionManager 暴露（AgentSession 无 id 属性）——收进 StepResult 供引擎落 run.sessionIds（审计索引）
+  return Object.assign(session as unknown as SessionLike, { getSessionId: () => session.sessionManager.getSessionId() });
   };
 }
 
@@ -237,13 +240,19 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
         // T38/A2：自报产物存在性机器校验（两阶段 done 产物侧）——缺失即 fail，不进门禁
         const artCheck = checkArtifacts(parsed.artifacts, spec.artifactRoots ?? [spec.workingDir]);
         if (!artCheck.ok) return { ...parsed, ok: false, summary: `${parsed.summary}｜⚠ ${artCheck.note}`, ...(usage ? { usage } : {}) };
+        if (!artCheck.ok) return { ...parsed, ok: false, summary: `${parsed.summary}｜⚠ ${artCheck.note}`, ...(usage ? { usage } : {}) };
         // 契约 4（v1.6）+ T38/A1：自报证据与真实执行交叉校验（含复合运算符审计与 pinned 验收覆盖）
         const real: CommandEvidence[] = [...toolCalls.values()]
           .filter((t): t is { command: string; exitCode: number; outputTail?: string } => typeof t.command === "string" && typeof t.exitCode === "number")
           .map((t) => ({ command: t.command, exitCode: t.exitCode, outputTail: t.outputTail ?? "" }));
         const check = crossCheckEvidence(parsed.evidence, real, spec.state, spec.verifyCommands);
-        if (!check.ok) return { ...parsed, ok: false, summary: `${parsed.summary}｜⚠ ${check.note}`, ...(usage ? { usage } : {}) };
-        return { ...parsed, ...(usage ? { usage } : {}) };
+        const usageFields = usage ? { usage } : {};
+        // sessionId：每步 pi 会话的审计索引（转录持久于 ~/.genpi/sessions）——正常完成路径均携带；中断路径无转录价值不携带
+        const sid = session.getSessionId?.() ?? session.id;
+        const sidFields = sid ? { sessionId: sid } : {};
+        if (!artCheck.ok) return { ...parsed, ok: false, summary: `${parsed.summary}｜⚠ ${artCheck.note}`, ...usageFields, ...sidFields };
+        if (!check.ok) return { ...parsed, ok: false, summary: `${parsed.summary}｜⚠ ${check.note}`, ...usageFields, ...sidFields };
+        return { ...parsed, ...usageFields, ...sidFields };
       } finally {
         active = null;
         aborting = false;

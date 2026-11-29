@@ -555,6 +555,14 @@ export class LoopEngine {
         else if (e.type === "thinking") this.#emit({ type: "step_thinking", runId, delta: e.delta });
         else if (e.type === "tool") this.#emit({ type: "step_tool", runId, name: e.name, detail: e.detail });
       });
+      // 审计索引：每轮 pi 会话 id 收入 run.sessionIds（去重，成败均收——转录文件 <ts>_<sessionId>.jsonl 可据此定位；Q&A 多轮=多会话）
+      if (result.sessionId) {
+        const recSid = await this.deps.ledger.readRun(runDir);
+        if (!recSid.sessionIds.includes(result.sessionId)) {
+          recSid.sessionIds.push(result.sessionId);
+          await this.deps.ledger.writeRun(runDir, recSid);
+        }
+      }
       this.#emit({ type: "step_finished", runId, state, ok: result.ok, ...(result.aborted ? { aborted: true } : { summary: result.summary, ...(result.artifacts.length > 0 ? { artifacts: result.artifacts } : {}), ...(result.usage ? { usage: result.usage } : {}) }) });
       if (!result.ok || questions.length === 0 || ++rounds >= QA_MAX_ROUNDS) return result;
       for (const q of questions) {

@@ -6,7 +6,7 @@
 //   - step-runner.test ⑰/⑱：证据缺字段诊断 / resolve 式中止回归（fake 会话钉 genpi 侧行为）
 //   - smoke-e2e.mjs：真模型全循环（含真实 abort 语义——需凭证，发布前必跑 npm run smoke:e2e）
 // 本文件：无模型可钉的边界——默认工具集 / codemode 激活 / AgentSession 形状 / 模型解析回落。
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -109,5 +109,45 @@ describe("SDK 金丝雀（真实 SDK、无模型——升级 pi 后此文件红�
     // 策略纯函数：只读集 + 升级工具
     expect(chatToolPolicy()).toEqual([...CHAT_READONLY_TOOLS, "start_run"]);
     await session.dispose();
+  });
+
+  it("⑥ 会话审计索引（clean --sessions 前提）：sessionManager.getSessionId() 与转录文件名 <ts>_<sessionId>.jsonl 对应；cwd 目录编码与 genpi encodeCwd 同规则", async () => {
+    const pi = await import("@earendil-works/pi-coding-agent");
+    const { encodeCwd } = await import("../src/engine/sessions");
+    const home = mkd("genpi-canary-home6-");
+    const agentDir = join(home, ".genpi");
+    mkdirSync(agentDir, { recursive: true });
+    const cwd = mkd("genpi-canary-cwd6-");
+    // 生产布局：genpi 经 PI_CODING_AGENT_DIR=~/.genpi 让 pi 默认 agentDir 指向数据根（config.ts applyDataRoot），
+    // SessionManager.create(cwd) 省略 sessionDir → pi 自建 <agentDir>/sessions/<encodeCwd(cwd)>/。
+    // （传显式 sessionDir 时 pi 直接用它、不建编码子目录——与生产不同，此处刻意不传）
+    const prevDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    try {
+      const services = await pi.createAgentSessionServices({ cwd, agentDir });
+      const { session } = await pi.createAgentSessionFromServices({
+        services,
+        sessionManager: pi.SessionManager.create(cwd),
+      });
+      const sid = session.sessionManager.getSessionId();
+      expect(sid).toMatch(/^[0-9a-f-]{36}$/i); // UUID 形状
+      const sessionsRoot = join(agentDir, "sessions");
+      // 目录编码与 genpi 规则一致（否则 clean --sessions 找不到文件）
+      const dirName = readdirSync(sessionsRoot).find((n) => /^--.*--$/.test(n));
+      expect(dirName).toBe(encodeCwd(cwd));
+      // pi 只在有 entry 时才写文件（_persist），无 prompt 不落盘——显式 appendMessage 触发持久化，
+      // 再验证真实文件名 = <ts>_<sessionId>.jsonl（审计索引锚点：planSessionCleanup 的正则 /_<36hex>.jsonl$/）
+      session.sessionManager.appendMessage({ role: "user", content: "canary", timestamp: Date.now() } as never);
+      const file = session.sessionManager.getSessionFile();
+      expect(file).toBeDefined();
+      expect(file!.split("/").pop()).toMatch(/^[0-9T:.-]+Z_[0-9a-f-]{36}\.jsonl$/i);
+      expect(file!.endsWith(`_${sid}.jsonl`)).toBe(true);
+      await session.dispose();
+      expect(existsSync(file!)).toBe(true); // 真落盘
+      expect(readdirSync(join(sessionsRoot, dirName!)).some((f) => f === file!.split("/").pop())).toBe(true);
+    } finally {
+      if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = prevDir;
+    }
   });
 });

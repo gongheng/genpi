@@ -47,6 +47,8 @@ export interface StepResult {
   evidence: CommandEvidence[];
   /** 本步 token 用量（T38/D6）：StepRunner 从 message_end 聚合，引擎落 phase-history */
   usage?: { input: number; output: number };
+  /** 本步 pi 会话 id（会话转录持久于 ~/.genpi/sessions/<cwd>/<ts>_<sessionId>.jsonl）：引擎收入 run.sessionIds，供审计定位（设计已有字段，此前从未写入） */
+  sessionId?: string;
 }
 
 export type StepEvent =

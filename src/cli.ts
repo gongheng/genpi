@@ -1,5 +1,5 @@
 // genpi 入口：数据根独立 → 配置 → pi 扩展继承清理 → 凭证检查 → TUI；install/uninstall/list/update 顶层命令（对齐 pi 习惯）/--resume/--demo-run/--selftest
-import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { applyDataRoot, hasCredentials, resolveConfig } from "../src/config";
@@ -7,6 +7,7 @@ import { VERSION, runDemoMode, runTui } from "../src/tui/app";
 import { createExtManager, describeMigration, migrateInheritedPiConfig, resolveUninstallSource, sourceName } from "../src/ext-manager";
 import { createFsLedger } from "../src/engine/ledger";
 import { createShellExec, executeCleanup, planCleanup } from "../src/engine/worktree";
+import { executeSessionCleanup, planSessionCleanup, pruneEmptySessionDirs } from "../src/engine/sessions";
 
 export async function main(argv: string[]): Promise<number> {
   if (argv.includes("--version")) {
@@ -32,7 +33,7 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (argv[0] === "clean") {
     // T38/C5：worktree/分支清理（干跑列示，--force 执行）；台账 .genpi/runs 永久保留（审计）；不依赖模型凭证
-    return cleanCli(argv.slice(1), projectRoot);
+    return cleanCli(argv.slice(1), projectRoot, agentDir);
   }
   if (!hasCredentials(agentDir)) {
     console.log("genpi 首次使用：数据根在 " + agentDir);
@@ -117,8 +118,10 @@ async function extCli(argv: string[], ctx: { projectRoot: string; agentDir: stri
 
 // ---------- genpi clean：worktree/分支清理（T38/C5；干跑列示，--force 执行；台账永久保留） ----------
 
-async function cleanCli(argv: string[], projectRoot: string): Promise<number> {
+async function cleanCli(argv: string[], projectRoot: string, agentDir: string): Promise<number> {
   const force = argv.includes("--force") || argv.includes("-f");
+  // --sessions：会话转录回收（与 worktree 清理互斥：不要求 git，不依赖 worktree）
+  if (argv.includes("--sessions")) return cleanSessionsCli(force, projectRoot, agentDir, argv.includes("--orphans"));
   if (!existsSync(join(projectRoot, ".git"))) {
     console.log("当前目录无 git：无 worktree 可清理。");
     return 0;
@@ -148,6 +151,45 @@ async function cleanCli(argv: string[], projectRoot: string): Promise<number> {
     if (!r.ok) failed++;
   }
   console.log(`\n清理完成：${results.length - failed} 成功 / ${failed} 失败（台账 .genpi/runs 保留审计）`);
+  return failed === 0 ? 0 : 1;
+}
+
+/** 会话转录回收：终态 run 索引的会话文件 + 孤儿 cwd 目录（原目录不存在：测试残留/已删 worktree）。干跑列示，--force 执行。 */
+async function cleanSessionsCli(force: boolean, projectRoot: string, agentDir: string, orphans: boolean): Promise<number> {
+  const sessionsRoot = join(agentDir, "sessions");
+  if (!existsSync(sessionsRoot)) {
+    console.log(`无会话目录（${sessionsRoot}）：无可清理。`);
+    return 0;
+  }
+  const listDir = (dir: string): string[] => {
+    try {
+      return readdirSync(dir); // 不过滤：根下用 /^--.*--$/ 识别编码目录，子目录下用 .jsonl 识别转录（planSessionCleanup 负责）
+    } catch {
+      return [];
+    }
+  };
+  const runs = await createFsLedger().listRuns(projectRoot);
+  const plan = planSessionCleanup(runs, { sessionsRoot, projectRoot, cwdExists: (p) => existsSync(p), listDir, includeUnknown: orphans });
+  if (plan.length === 0) {
+    console.log(orphans ? "没有可清理的会话转录（无终态 run 索引、无孤儿/未知来源目录）。" : "没有可清理的会话转录（无终态 run 索引、无孤儿目录）。加 --orphans 可列示白名单外的未知来源目录（测试残留等，请人工核对）。");
+    return 0;
+  }
+  if (!force) {
+    const files = plan.filter((e) => e.kind === "file").length;
+    const dirs = plan.filter((e) => e.kind === "dir").length;
+    console.log(`可清理会话转录：${files} 个文件（终态 run 索引）+ ${dirs} 个目录（${orphans ? "孤儿 + 未知来源" : "孤儿"}）：`);
+    for (const e of plan) console.log(`  ${e.kind === "dir" ? "[目录]" : "[文件]"} ${e.path}\n         ← ${e.reason}`);
+    console.log(`\n确认后执行：genpi clean --sessions --force${orphans ? " --orphans" : ""}（活跃 cwd 目录与非终态 run 的会话一律不动${orphans ? "；未知来源目录请逐条核对" : ""}）`);
+    return 0;
+  }
+  const results = executeSessionCleanup(plan);
+  const pruned = pruneEmptySessionDirs(sessionsRoot, listDir);
+  let failed = 0;
+  for (const r of results) {
+    if (!r.ok) failed++;
+    console.log(`${r.ok ? "✔" : "✗"} ${r.path}：${r.note}`);
+  }
+  console.log(`\n会话清理完成：${results.length - failed} 成功 / ${failed} 失败；空目录回收 ${pruned} 个`);
   return failed === 0 ? 0 : 1;
 }
 
