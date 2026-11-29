@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heuristicRoute, isQuestionShaped, parsePrefix, polishTitle, routeRequest } from "../src/router";
+import { chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, polishTitle, routeRequest } from "../src/router";
 
 describe("router", () => {
   it("① 启发式：research 优先于 bugfix（'调研修复方案'→research）", () => {
@@ -149,5 +149,12 @@ describe("router", () => {
     for (const t of ["能不能把这个函数改一下？", "写份需求文档？", "帮我修一下登录", "加个日志", "实现一个搜索", "你好", ""]) {
       expect(isQuestionShaped(t)).toBe(false); // 交付动词/非问句：提示与粘性双排除
     }
+  });
+  it("⑱ 只读 chat 工具策略（交互v3 ⑥）：只读集 = pi 内置只读工具全集，不含任何写/执行工具；升级工具随行；每次调用返回新数组（防外部 mutate 常量）", () => {
+    const policy = chatToolPolicy();
+    expect(policy).toEqual(["read", "grep", "find", "ls", "start_run"]);
+    for (const t of ["bash", "edit", "write"]) expect(policy).not.toContain(t); // 护柱：无任何写/执行能力
+    policy.push("injected");
+    expect(chatToolPolicy()).not.toContain("injected"); // 新数组：外部修改不污染后续调用
   });
 });

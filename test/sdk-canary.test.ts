@@ -79,4 +79,35 @@ describe("SDK 金丝雀（真实 SDK、无模型——升级 pi 后此文件红�
     await expect(resolveCliModelSafe("nonexistent-provider/no-such-model")).resolves.toBeUndefined();
     await expect(resolveCliModelSafe(undefined)).resolves.toBeUndefined();
   });
+
+  it("⑤ 只读工具白名单（交互v3 ⑥ 护栏前提）：setActiveToolsByName(只读集) 真的清掉 bash/edit/write；空数组=清空而非恢复默认（快照法依据）", async () => {
+    const pi = await import("@earendil-works/pi-coding-agent");
+    const { chatToolPolicy, CHAT_READONLY_TOOLS } = await import("../src/router");
+    const home = mkd("genpi-canary-home5-");
+    mkdirSync(join(home, ".genpi"), { recursive: true });
+    const cwd = mkd("genpi-canary-cwd5-");
+    const services = await pi.createAgentSessionServices({ cwd, agentDir: join(home, ".genpi") });
+    const { session } = await pi.createAgentSessionFromServices({
+      services,
+      sessionManager: pi.SessionManager.create(cwd, join(home, ".genpi", "sessions")),
+    });
+    const full = session.getActiveToolNames();
+    for (const t of ["bash", "edit", "write"]) expect(full, `前提：全集应含 ${t}`).toContain(t);
+
+    // 只读集（未注册的 start_run 被 SDK 忽略——Unknown tools are ignored，正是只读会话的护柱）
+    session.setActiveToolsByName([...CHAT_READONLY_TOOLS]);
+    const ro = session.getActiveToolNames();
+    for (const t of ["read", "grep", "find", "ls"]) expect(ro, `只读集应含 ${t}`).toContain(t);
+    for (const t of ["bash", "edit", "write"]) expect(ro, `只读集不得含 ${t}`).not.toContain(t); // 护栏成立
+
+    // 快照回放恢复：与原全集一致
+    session.setActiveToolsByName(full);
+    expect(session.getActiveToolNames().sort()).toEqual([...full].sort());
+    // 空数组 = 清空（genpi 因此不能用它恢复默认，必须快照）
+    session.setActiveToolsByName([]);
+    expect(session.getActiveToolNames()).toHaveLength(0);
+    // 策略纯函数：只读集 + 升级工具
+    expect(chatToolPolicy()).toEqual([...CHAT_READONLY_TOOLS, "start_run"]);
+    await session.dispose();
+  });
 });

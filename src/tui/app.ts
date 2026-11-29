@@ -7,12 +7,13 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { matchesKey } from "@earendil-works/pi-tui";
 import pkg from "../../package.json" with { type: "json" };
+import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { EngineEvent, GateDecision, PathId, StepRunner } from "../types";
 import { applyDataRoot } from "../config";
 import { bootstrap } from "../engine/bootstrap";
 import { fmtUsage } from "../engine/loop-engine";
-import { heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
+import { UPGRADE_TOOL_NAME, chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
 import { applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome } from "./screens";
 
 export const VERSION = pkg.version; // 单源：package.json（消 dual-maintenance 漂移）
@@ -121,6 +122,28 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   let currentPath: PathId = "feature";
   let answerResolver: ((a: string) => void) | null = null;
   let chatSticky = false; // 交互v2#3：chat 直答后进入问答相位——问句形追问直接续答（不重路由）
+  let fullToolSnapshot: string[] | null = null; // 交互v3 ⑥：切只读前的全集快照（pi 语义 setActiveTools([])=清空，恢复必须回放）
+
+  /** ⑥ 只读 chat：直答会话工具集 = 只读集 + 升级工具（setActiveTools 下一 agent turn 生效，需在 sendUserMessage 前调）。
+   * 快照仅首次拍（全集中本就不含 start_run——它是只读会话专属升级口，工作路径恢复后自然失活）。 */
+  function enterChatTools(): void {
+    if (!apiRef) return;
+    try {
+      if (!fullToolSnapshot) fullToolSnapshot = apiRef.getActiveTools().filter((n) => n !== UPGRADE_TOOL_NAME);
+      apiRef.setActiveTools(chatToolPolicy());
+    } catch (e) {
+      say(`⚠ 只读工具集切换失败，直答将以全集工具运行：${String(e)}`); // 不静默：用户需知道护栏未生效
+    }
+  }
+  /** 工作路径/新路由前恢复全集（快照回放）；无快照说明从未切过，no-op */
+  function restoreFullTools(): void {
+    if (!apiRef || !fullToolSnapshot) return;
+    try {
+      apiRef.setActiveTools([...fullToolSnapshot]);
+    } catch (e) {
+      say(`⚠ 工具集恢复失败，下轮路由可能缺工具：${String(e)}`);
+    }
+  }
   /** 上次中断的活跃 run（打开时提示，不自动复活；continue 续跑 / 新需求自动搁置，v1.7） */
   let pendingResume: string | null = null;
   /** routing 期输入缓冲（日常手感#1）：等路由那几秒打的字不丢——路由完成后注入 */
@@ -350,6 +373,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       // 整句闲聊（启发式即时命中）暂缓回显，防止与 pi 原生渲染重复
       const likelyChat = parsePrefix(request).path === "chat" || heuristicRoute(request).path === "chat"; // 0 前缀直答同样不预回显（防 T32 双渲染）
       if (!likelyChat) apiRef?.appendEntry("genpi/user", { text: `› ${request}` });
+      restoreFullTools(); // 交互v3 ⑥：路由前先回全集（上一轮若为只读直答，本轮模型路由/工作 run 需全套工具）
       const t0 = Date.now();
       const route = await routeRequest(request, undefined, { allowCodePaths: opts.hasGit !== false, lastRun: lastDone ?? undefined, routerModel: config.models.router }); // T38/F8：models.router 小快模型降路由延迟与成本
       // 交互v2#1：路由决策全量入史（含 chat——不建 run 也有审计；B 方案校准数据源）。写失败绝不阻塞路由
@@ -359,6 +383,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       if (route.path === "chat") {
         status(undefined);
         phase = "idle";
+        enterChatTools(); // 交互v3 ⑥：只读 chat——防工作意图误入直答被无门禁做掉（升级口 start_run 随行激活）
         // T27：闲聊放行——pi 原生会话直接回答，不建 run 不落产物；原生渲染已含用户输入。
         // T37：原路径靠 handler 返回 continue 交给 pi，现在 handler 已同步返回，改程序化发送
         // 升级自检补丁：①streaming 期提交（连续闲聊第二条）prompt() 会 throw "Agent is already
@@ -457,6 +482,24 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     pi.registerCommand("genpi-stop", {
       description: "运行中 run 搁置（台账保留，可 --resume 续跑）；欢迎期对搁置 run 则终态丢弃（⏸ 提示不再出现）",
       handler: () => stopActiveRun(), // 实现共享 stopActiveRun（Q&A 期输入分支同用，自洽修复）
+    });
+    // 交互v3 α：升级工具——只读直答会话中，模型判定「需要改代码/产出文档」时自觉调用，从问答升级为工作 run
+    // （意图升级取代意图预判：只读会话先试答，试不出来再升级；对话上下文经 conversation.md 自动带入 run 首步）。
+    // 仅在只读会话激活（chatToolPolicy）；工作路径恢复全集后自然失活。不直接启动 run：用户 1-4 前缀或下一句输入走正常路由。
+    pi.registerTool({
+      name: UPGRADE_TOOL_NAME,
+      label: "升级为工作循环",
+      description: "当前是只读问答会话，无法修改文件或执行命令。当回答需要修改代码、写文档或跑命令时调用本工具：它会提示用户以 1/2/3/4 前缀（feature/bugfix/research/prd）发起工作循环，并把本会话已即清的上下文带入。不要用它回答纯解释性问题。",
+      parameters: Type.Object({
+        path: Type.Union([Type.Literal("feature"), Type.Literal("bugfix"), Type.Literal("research"), Type.Literal("prd")]),
+        title: Type.String({ description: "≤12 字动宾短语，概括要做的工作" }),
+        reason: Type.String({ description: "为什么只读回答不够——一句话（将展示给用户）" }),
+      }) as never,
+      execute: async (_id, params) => {
+        const p = params as { path: PathId; title: string; reason: string };
+        say(`⚙ 只读会话无法完成「${p.title}」（${p.reason}）——需要升级为工作循环。\n   回复「1 ${p.title}」等前缀指令即开跑（1 feature / 2 bugfix / 3 research / 4 prd），本对话背景自动带入。`);
+        return { content: [{ type: "text", text: `已向用户发出升级提示（建议路径 ${p.path}）。请简短告知用户：此请求需要工作循环，已提示其用前缀发起。` }], details: undefined };
+      },
     });
     pi.on("session_start", (_event, ctx) => {
       uiRef = ctx.ui;
@@ -567,6 +610,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       if (r.target === "chat-continue") {
         // 交互v2#3：粘性续答——不回显（pi 原生渲染已含用户输入，同 T27）、不重路由、不建 run；
         // 同一通道复用 deliverAs:followUp 排队兑底（streaming 期连发不 throw）
+        enterChatTools(); // 交互v3 ⑥：粘性续答同样只读（与首条直答同一工具策略）
         void Promise.resolve(apiRef?.sendUserMessage(text, { deliverAs: "followUp" })).catch((e) => say(`⚠ ${String(e)}`));
         void ledger.appendConversation(opts.projectRoot, `- chat [chat/直答] ${text.slice(0, 40)} → pi 原生会话续答（无产物）`).catch(() => {});
         return { action: "handled" };

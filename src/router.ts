@@ -71,6 +71,15 @@ export function isQuestionShaped(text: string): boolean {
   return question && !deliverable;
 }
 
+/** 直答会话的工具策略（交互v3 ⑥：只读 chat——消灭「工作误进 chat 不可逆」的不对称，默认路由从此可安全偏向问答）。
+ * 只读集 = pi 内置只读工具全集；升级工具 start_run 由策略随行激活（模型在只读会话中判定需改代码时自觉升级）。
+ * 注意：pi 语义 setActiveTools([]) = 清空而非恢复默认，因此全集恢复必须回放快照（调用方负责）。 */
+export const CHAT_READONLY_TOOLS = ["read", "grep", "find", "ls"] as const;
+export const UPGRADE_TOOL_NAME = "start_run";
+export function chatToolPolicy(): string[] {
+  return [...CHAT_READONLY_TOOLS, UPGRADE_TOOL_NAME];
+}
+
 /** 模型路由：一次性小会话，失败抛错由上层兜底。 */
 /** 模型路由：一次性小会话，失败抛错由上层兜底。opts.model（T38/F8）：models.router 指定的小快模型，缺省全局默认。 */
 export async function classifyWithModel(
