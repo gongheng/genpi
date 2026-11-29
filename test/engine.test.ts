@@ -926,4 +926,30 @@ describe("IMPLEMENT 逐任务循环", () => {
     expect(rec3.sessionIds).toContain("sid-stopped-qa"); // 中断步也落账
     expect(rec3.status).toBe("stopped"); // 且 stopped 未被 sessionIds 写入覆盖回 active
   });
+  it("㊵ 同进程 stop→resume 后旧 drive 不复活（不变量钉子，自审七遍）：Q&A 挂起→stop→resume→旧 ask 返回——旧 drive 必须退出，不多跑一步。原设计靠 pendingAbort+recNow.status 双检查守住（依赖 resume 启动→旧 drive 退出的隐式顺序），代际令牌让退出不再依赖该时序；本测试钉住不变量本身", async () => {
+    // 用 research 单步链：RESEARCH 第 1 轮问问题后挂起；若旧 drive 复活会跑第 2 轮 runner.run
+    const calls: string[] = [];
+    const w = makeWorld((spec) => {
+      calls.push(`${spec.state}#${calls.length}`);
+      return { questions: calls.length === 1 ? ["问一句"] : [], result: ok() }; // 只有第 1 轮问，后续轮直接 ok → 单步链正常完成
+    });
+    let release!: (a: string) => void;
+    const gate = new Promise<string>((r) => (release = r));
+    w.deps.ask = async (q) => {
+      w.asked.push(q);
+      return gate;
+    };
+    const engine = new LoopEngine(w.deps);
+    let runId = "";
+    const startP = engine.start("research", "旧 drive 复活", (id) => (runId = id)).then(() => "start-resolved");
+    await vi.waitFor(() => expect(w.asked).toEqual(["问一句"])); // 旧 drive 挂在 ask
+    await engine.stop(runId); // 用户 /genpi-stop：status=stopped，pendingAbort=true
+    // 用户不答面是直接「继续」：resume 启动新 drive（resume 会把 status 置回 active）
+    const resumeP = engine.resume(runId).then(() => "resume-resolved");
+    await vi.waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(2)); // 新 drive 已跑它的步骤
+    const callsAfterResume = calls.length;
+    release("答旧问题"); // 旧 drive 的 ask 返回——旧 drive 必须退出，不得再跑 runner
+    await Promise.all([startP, resumeP]);
+    expect(calls.length).toBe(callsAfterResume); // 旧 drive 复活会多一次 runner.run → 这里红
+  });
 });

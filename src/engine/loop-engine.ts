@@ -65,7 +65,8 @@ export class LoopEngine {
   private parentCtx = new Map<RunId, { request: string; runDir: string }>(); // 契约 24/A：承接轮的前轮需求与产物目录（start 时解析缓存，进程内有效）
   private lastSum = new Map<RunId, string>(); // 末步工作态摘要（T34）：实例级——GATE 批准后重新 drive 不清零（局部变量曾致 run_done/会话摘要丢要点）
   private pendingAbort = false; // 会话间隙（建会话/Q&A 等待）收到的中断，下一 step 前消费（契约 19）
-  private driving: RunId | null = null; // 当前 drive 循环所属 run：中断仅对活跃循环生效，防跨 run 泄漏毒死新 run
+  private driving: symbol | null = null; // 当前 drive 循环的代际令牌：中断仅对活跃循环生效；同 run 的 stop→resume 会产生新代际，旧 drive 据此识别自己已被取代（自审七遍）
+  private drivingRunId: RunId | null = null; // 当前代际对应的 run（driving 令牌的附属）
   private setupAbort: AbortController | null = null; // 依赖引导（worktreeSetup）执行中的中断控制器（日常手感#2）
   private setupDone: Promise<boolean> | null = null; // 引导续体（含中断落账）——stop 委托给它并等待，保证单写者
   private runUsage = new Map<RunId, { input: number; output: number }>(); // 全程用量聚合（日常手感#4：run_done 携带总账）
@@ -289,7 +290,7 @@ export class LoopEngine {
       await this.setupDone?.catch(() => {});
       return;
     }
-    if (this.driving === runId) {
+    if (this.drivingRunId === runId) {
       // 仅当该 run 的 drive 循环仍在时置位/打断（无循环的 stop 不得留下毒标志）
       this.pendingAbort = true;
       this.deps.runner.abort?.();
@@ -382,21 +383,32 @@ export class LoopEngine {
 
   private async drive(runDir: string, def: PathDef): Promise<void> {
     const runId = (await this.deps.ledger.readRun(runDir)).id;
+    const token = Symbol(runId); // 本代际令牌：同 run 的旧 drive（挂在 ask 上）凭它识别自己已被 resume 取代
     this.pendingAbort = false; // 中断标志只属于发起它的循环：新循环启动即清，不跨 run/跨代（1607 回归）
-    this.driving = runId;
+    this.driving = token;
+    this.drivingRunId = runId;
     try {
-      await this.#driveLoop(runDir, def, runId);
+      await this.#driveLoop(runDir, def, runId, token);
     } finally {
-      this.driving = null;
-      this.pendingAbort = false;
+      // 只有当前代际才清：被取代的旧 drive 退出时不得清掉新代际的 driving/pendingAbort（否则新 drive 的中断失效）
+      if (this.driving === token) {
+        this.driving = null;
+        this.drivingRunId = null;
+        this.pendingAbort = false;
+      }
     }
   }
 
-  async #driveLoop(runDir: string, def: PathDef, runId: RunId): Promise<void> {
+  /** 本 drive 代际是否仍为当前（false = 已被同 run 的新代际取代，调用方应立即退出，不得再推进状态机） */
+  #isCurrentDrive(token: symbol): boolean {
+    return this.driving === token;
+  }
+
+  async #driveLoop(runDir: string, def: PathDef, runId: RunId, token: symbol): Promise<void> {
     try {
       let rec = await this.deps.ledger.readRun(runDir);
     const chain = chainFor(def, rec.tier); // 契约 20：tier 决定链变体（缺省 t1 全链；旧 run 无 tier 同样回退）
-    while (rec.status === "active") {
+    while (rec.status === "active" && this.#isCurrentDrive(token)) { // 代际检查：被 resume 取代的旧 drive 不再推进
       const state = rec.currentState;
       this.#emit({ type: "state_entered", runId, state });
 
@@ -552,7 +564,10 @@ export class LoopEngine {
   /** 工作态执行：含内联问答（Q&A 重试不扣 budget）。 */
   async #runStep(runDir: string, runId: RunId, def: PathDef, state: StateId, request: string, worktree?: string, taskDirective?: string, tier?: Tier, verifyCommands?: string[]): Promise<StepResult> {
     let rounds = 0;
+    const myToken = this.driving; // 入口捕获本代际：ask() 挂起期间若被同 run 的 resume 取代，返回后据此退出（自审七遍）
+    const superseded = (): boolean => this.driving !== myToken; // 被新代际取代（含新 drive 已结束的情形）
     for (;;) {
+      if (superseded()) return { ok: false, aborted: true, summary: "已被新代际取代", artifacts: [], evidence: [] };
       // 契约 19：会话间隙（建会话/Q&A 等待）收到的中断在此消费，不再发起下一 step
       if (this.pendingAbort) {
         this.pendingAbort = false;
@@ -589,6 +604,9 @@ export class LoopEngine {
       for (const q of questions) {
         this.#emit({ type: "agent_question", runId, text: q });
         const a = await this.deps.ask(q);
+        // 自审七遍：ask 挂起期间被同 run 的 resume 取代——recNow.status 检查拦不住（resume 置回 active），
+        // pendingAbort 也拦不住（新 drive 启动即清）。代际对比是唯一可靠的退出信号
+        if (superseded()) return { ok: false, aborted: true, summary: "已被新代际取代", artifacts: [], evidence: [] };
         const prev = this.qa.get(runId) ?? "";
         this.qa.set(runId, `${prev}Q:${q}\nA:${a}\n`);
         // Q&A 等待期间被 stop/abort（含 Q&A 期 escape//genpi-stop，自洽修复）：逐问检查——
