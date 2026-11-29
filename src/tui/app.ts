@@ -545,11 +545,10 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       description: "运行中 run 搁置（台账保留，可 --resume 续跑）；欢迎期对搁置 run 则终态丢弃（⏸ 提示不再出现）",
       handler: () => stopActiveRun(), // 实现共享 stopActiveRun（Q&A 期输入分支同用，自洽修复）
     });
-    // /genpi-log [n]：可发现性——进 pi 命令面板（原 /genpi log 正则分支保留兼容，两者共用 showGenpiLog）
-    pi.registerCommand("genpi-log", {
-      description: "查看当前/最近 run 的转移史尾部（路由决策/预算/验证诊断）；参数 n=行数，缺省 15",
-      handler: (args) => showGenpiLog(Number(args.trim()) || 15), // registerCommand 要求返回 Promise（showGenpiLog 已返回）
-    });
+    // 注：/genpi log 不走 registerCommand（自审十遍撤回九遍的尝试）——pi 的 prompt() 先执行扩展命令再触发 input 事件，
+    // 注册后命令会绕过 input handler 的相位守卫与回显（GATE 期也能直接输出日志，与「门禁期所有输入经 routeUserInput
+    // 分流」不变量冲突）；且命令名只能是 genpi-log（连字符），与原 /genpi log（空格）是两个名字，达不到「让原命令可发现」。
+    // 可发现性改走 --help 与欢迎语。
     // 交互v3 α：升级工具——只读直答会话中，模型判定「需要改代码/产出文档」时自觉调用，从问答升级为工作 run
     // （意图升级取代意图预判：只读会话先试答，试不出来再升级；对话上下文经 conversation.md 自动带入 run 首步）。
     // 仅在只读会话激活（chatToolPolicy）；工作路径恢复全集后自然失活。不直接启动 run：用户 1-4 前缀或下一句输入走正常路由。
