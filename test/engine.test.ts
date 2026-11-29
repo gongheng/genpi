@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFsLedger } from "../src/engine/ledger";
 import { GenpiActiveRunError, LoopEngine, type EngineDeps, type GitOps, type ResourceProvider } from "../src/engine/loop-engine";
 import { PATHS } from "../src/engine/paths";
+import { missingSections } from "../src/engine/artifacts";
 import type { ResolvedConfig } from "../src/config";
 import type { CommandEvidence, EngineEvent, StepEvent, StepResult, StepRunner, StepSpec } from "../src/types";
 
@@ -1055,5 +1056,79 @@ describe("IMPLEMENT 逐任务循环", () => {
     expect(history.match(/重写后仍无/g)?.length).toBe(3);
     const stopped = w.events.find((e) => e.type === "run_stopped" && (e as { reason: string }).reason.includes("fail budget"));
     expect(stopped).toBeTruthy();
+  });
+
+  it("㊹ 产物节校验（契约 27）：design.md 写成一坨长文（无节标题）→ DESIGN fail 携精确原因 + run_warning，重试指令注入；补齐节后放行且不泄漏到后续状态", async () => {
+    const w = makeWorld((spec, n) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "DESIGN") {
+        writeFileSync(
+          join(runDir, "design.md"),
+          n === 1 ? "# 加定时发布\n本次要把定时发布做出来，动机是运营需要，技术上是 cron 加队列，行为上要可靠。\n" : "# 加定时发布\n## 动机与范围\n运营需要\n## 技术方案\ncron + 队列\n## 行为契约\nMUST 幂等\n",
+        );
+        return { result: ok(["design.md"]) };
+      }
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", "x");
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN 后继续到 GATE_MR
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" });
+    const designs = w.runner.calls.filter((c) => c.state === "DESIGN");
+    expect(designs).toHaveLength(2);
+    const warns = w.events.filter((e) => e.type === "run_warning").map((e) => (e as { note: string }).note);
+    expect(warns.some((n) => n.startsWith("DESIGN 产物校验失败") && n.includes("动机与范围") && n.includes("行为契约"))).toBe(true);
+    expect(designs[1].instruction).toContain("机器校验失败");
+    expect(designs[1].instruction).toContain("design.md 缺少必需节");
+    const runDir = join(w.projectRoot, ".genpi", "runs", runId);
+    expect(readFileSync(join(runDir, "phase-history.jsonl"), "utf8")).toContain("design.md 缺少必需节"); // 失败原因落史
+    expect(w.runner.calls.filter((c) => c.state === "PLAN").every((c) => !c.instruction.includes("机器校验失败"))).toBe(true); // 修正后不泄漏
+    expect(JSON.parse(readFileSync(join(runDir, "run.json"), "utf8")).budget.DESIGN).toBeUndefined(); // 成功即重置（契约 6）
+  });
+
+  it("㊺ 产物节校验（契约 27）：conclusion.md / prd.md 同机制；T2 design.md 附加「回滚」节；粗体行不冒充节标题；文件不存在不判", async () => {
+    // research：首轮缺「依据/引用」→ fail；次轮补齐 → done
+    const wr = makeWorld((spec, n) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "RESEARCH") {
+        writeFileSync(join(runDir, "conclusion.md"), n === 1 ? "# 调研\n## 结论\n是 A\n" : "# 调研\n## 结论\n是 A\n## 依据\n源码\n## 引用清单\n- url\n");
+        return { result: ok(["conclusion.md"]) };
+      }
+      return { result: ok() };
+    });
+    await new LoopEngine(wr.deps).start("research", "调研");
+    expect(wr.events.at(-1)).toMatchObject({ type: "run_done" });
+    expect(wr.runner.calls.filter((c) => c.state === "RESEARCH")).toHaveLength(2);
+    expect(wr.runner.calls.filter((c) => c.state === "RESEARCH")[1].instruction).toContain("conclusion.md 缺少必需节：依据、引用");
+    // prd：五节缺二 → GATE_PRD 永不打开，直到补齐
+    const wp = makeWorld((spec, n) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "PRD") {
+        writeFileSync(join(runDir, "prd.md"), n === 1 ? "# PRD\n## 背景与目标\n\n## 用户故事\n\n**验收标准**：做得好点\n" : "# PRD\n## 背景与目标\n\n## 用户故事\n\n## 验收标准\nGIVEN\n## 非目标\n\n## 优先级与分期\n");
+        return { result: ok(["prd.md"]) };
+      }
+      return { result: ok() };
+    });
+    const engp = new LoopEngine(wp.deps);
+    await engp.start("prd", "写 PRD");
+    expect(wp.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_PRD" });
+    expect(wp.runner.calls.filter((c) => c.state === "PRD")[1].instruction).toContain("prd.md 缺少必需节：验收标准、非目标、优先级与分期");
+    // T2 design：三节齐但无回滚 → fail；粗体「**回滚预案**」不算节
+    const wt = makeWorld((spec, n) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "DESIGN") {
+        writeFileSync(join(runDir, "design.md"), n === 1 ? "# 设计\n## 动机与范围\n\n## 技术方案\n\n## 行为契约\n\n**回滚预案**：出事再说\n" : "# 设计\n## 动机与范围\n\n## 技术方案\n\n## 行为契约\n\n## 回滚预案\n停用开关\n");
+        return { result: ok(["design.md"]) };
+      }
+      return { result: ok() };
+    });
+    const engt = new LoopEngine(wt.deps);
+    const runT = await engt.start("feature", "改认证", undefined, { tier: "t2" });
+    await engt.decide(runT, { kind: "approve" });
+    expect(wt.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" });
+    expect(wt.runner.calls.filter((c) => c.state === "DESIGN")).toHaveLength(2);
+    expect(wt.runner.calls.filter((c) => c.state === "DESIGN")[1].instruction).toContain("回滚预案");
+    // 文件不存在：不判（产物非空校验归 step-runner）——纯函数直证
+    expect(missingSections("conclusion.md", "# x\n**结论**：A")).toEqual(["结论", "依据", "引用清单"]);
   });
 });

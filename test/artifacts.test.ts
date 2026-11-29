@@ -1,0 +1,104 @@
+// 契约 27 产物节校验——纯函数测试面：围栏/标题级别/规范化/正向白名单匹配/tier 分级
+import { describe, expect, it } from "vitest";
+import { ARTIFACT_FILE, headingMatches, missingSections, normalizeHeading, sectionHeadings, stripFences } from "../src/engine/artifacts";
+
+describe("artifacts.missingSections", () => {
+  it("① 正向白名单：短名严格相等——「方案对比」「背景调查」「引用格式说明」「不验收的内容」不得蒙混", () => {
+    expect(missingSections("design.md", "# d\n## 方案对比\n## 契约\n## 动机\n")).toEqual(["技术方案"]);
+    expect(missingSections("prd.md", "## 背景调查\n## 用户故事\n## 验收\n## 非目标\n## 优先级\n")).toEqual(["背景与目标"]);
+    expect(missingSections("prd.md", "## 背景与目标\n## 用户故事\n## 不验收的内容\n## 非目标\n## 优先级\n")).toEqual(["验收标准"]);
+    expect(missingSections("conclusion.md", "## 结论\n## 依据\n## 引用格式说明\n")).toEqual(["引用清单"]);
+    // 短名后仅一个空格再接他词——仍是冒充
+    expect(missingSections("design.md", "## 方案 对比\n## 契约\n## 动机\n")).toEqual(["技术方案"]);
+  });
+
+  it("② 全称允许尾注：「技术方案（含数据流）」「技术方案 v2」「动机与范围：」——尾注须以空白/标点起始", () => {
+    expect(missingSections("design.md", "## 动机与范围：运营需要\n## 技术方案（含数据流）\n## 行为契约 — RFC 2119\n")).toEqual([]);
+    expect(missingSections("design.md", "## 动机与范围\n## 技术方案 v2\n## 行为契约\n")).toEqual([]);
+    expect(headingMatches("技术方案x", ["技术方案", "方案"])).toBe(false); // 紧贴字母 = 另一个词
+    expect(headingMatches("方案", ["技术方案", "方案"])).toBe(true); // 短名严格相等
+  });
+
+  it("③ 合法变体全通过：粗体/反引号包裹、编号（半角/全角/顿号/括号）、围栏内 diff", () => {
+    const md = [
+      "# 文档标题",
+      "## **1. 动机与范围：**",
+      "## `2.` 技术方案（含数据流）",
+      "## 3、行为契约 —",
+      "## 回滚预案（T2）",
+      "```diff",
+      "- a",
+      "+ b",
+      "```",
+    ].join("\n");
+    expect(missingSections("design.md", md, "t2")).toEqual([]);
+    expect(missingSections("conclusion.md", "## １. 结论\n## （2）依据\n## 3）引用清单\n")).toEqual([]);
+  });
+
+  it("④ H1 不算节（文档标题）；正文含关键词不算；粗体行不算", () => {
+    expect(missingSections("conclusion.md", "# 结论：选 A\n\n## 依据\n## 引用清单\n")).toEqual(["结论"]);
+    expect(missingSections("design.md", "# d\n结论：技术方案是 cron。\n")).toEqual(["动机与范围", "技术方案", "行为契约"]);
+    expect(missingSections("conclusion.md", "# x\n**结论**：A\n")).toEqual(["结论", "依据", "引用清单"]);
+  });
+
+  it("⑤ 代码围栏内的 `# 注释` 不算节标题（design.md 常含 diff/ts 块）——``` 与 ~~~，缩进与语言标注；未闭合围栏其后全部不算", () => {
+    const fenced = "## 动机与范围\n## 技术方案\n## 行为契约\n```ts\n# 回滚预案\n```\n";
+    expect(missingSections("design.md", fenced, "t2")).toEqual(["回滚预案"]);
+    expect(missingSections("conclusion.md", "~~~\n## 结论\n~~~\n## 依据\n## 引用清单\n")).toEqual(["结论"]);
+    const indented = "## 动机与范围\n## 技术方案\n## 行为契约\n  ```ts\n  # x\n  ```\n## 回滚预案\n";
+    expect(missingSections("design.md", indented, "t2")).toEqual([]);
+    // 未闭合（模型截断）：宁可判缺不误放行
+    expect(missingSections("design.md", "## 动机与范围\n## 技术方案\n```\n## 行为契约\n")).toEqual(["行为契约"]);
+  });
+
+  it("⑥ tier 分级：T1 design 三节即可；T2 另需回滚预案（契约 20 从指令面下沉）；非 design 文档不受 tier 影响", () => {
+    const three = "## 动机与范围\n## 技术方案\n## 行为契约\n";
+    expect(missingSections("design.md", three)).toEqual([]);
+    expect(missingSections("design.md", three, "t1")).toEqual([]);
+    expect(missingSections("design.md", three, "t2")).toEqual(["回滚预案"]);
+    expect(missingSections("design.md", three + "## 回滚预案\n停用开关\n", "t2")).toEqual([]);
+    expect(missingSections("conclusion.md", "## 结论\n## 依据\n## 引用清单\n", "t2")).toEqual([]);
+  });
+
+  it("⑦ 真实台账产物形态零误伤（编号全称 + 额外节共存 + 内嵌围栏）：形态取自 .genpi/runs 实物", () => {
+    // 形态取自 20261129-1107 feature run 的 design.md：编号全称、子节、ts 围栏、表格、T2 回滚节
+    const design = [
+      "# 落地0前缀直答出口",
+      "> 承接……",
+      "## 1. 动机与范围",
+      "**动机**：……",
+      "## 2. 技术方案",
+      "### 2.1 组件与 diff（可直接执行）",
+      "```ts",
+      "// before",
+      "const re = /^([1-4])\\s+(.+)$/s;",
+      "```",
+      "### 2.4 测试与验收",
+      "## 3. 行为契约（RFC 2119）",
+      "| GIVEN | WHEN |",
+      "| --- | --- |",
+      "## 回滚预案（T2）",
+      "停用开关",
+    ].join("\n");
+    expect(missingSections("design.md", design, "t2")).toEqual([]);
+    // 形态取自 20261129-1013 research run 的 conclusion.md：表格内有 # 列、引用清单是列表、不确定项是额外节
+    const conclusion = "# genpi 现状盘点\n## 1. 结论\nx\n## 2. 依据\n| # | 论断 | 来源 |\n| --- | --- | --- |\n## 3. 现状一览（维度 × 当前值）\n## 4. 引用清单\n- README\n## 5. 不确定项\n";
+    expect(missingSections("conclusion.md", conclusion)).toEqual([]);
+    // 引用块内的 ## 行不是标题（block quote）：只算真正的节标题
+    expect(sectionHeadings("> ## 1. 结论\n## 2. 依据")).toEqual(["依据"]);
+  });
+
+  it("⑧ 状态映射：仅产物状态有文件；缺陷文案含文件名与缺失节（三处同措辞的源）", () => {
+    expect(Object.keys(ARTIFACT_FILE).sort()).toEqual(["DESIGN", "PRD", "RESEARCH"]);
+    expect(ARTIFACT_FILE.PLAN).toBeUndefined(); // tasks.md 归契约 25
+  });
+});
+
+describe("artifacts 纯函数分解", () => {
+  it("stripFences：围栏行置空、围栏外原样；normalizeHeading 去标记去编号；sectionHeadings 只取 H2~H6", () => {
+    expect(stripFences("a\n```ts\n# x\n```\nb").split("\n")).toEqual(["a", "", "", "", "b"]);
+    expect(normalizeHeading("**1. `动机与范围`：**")).toBe("动机与范围：");
+    expect(normalizeHeading("１、技术方案")).toBe("技术方案");
+    expect(sectionHeadings("# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6\n####### H7 不是标题\n**粗体**\n")).toEqual(["H2", "H3", "H4", "H5", "H6"]);
+  });
+});

@@ -52,7 +52,8 @@ function createScriptedRunner(): StepRunner & { calls: StepSpec[] } {
       const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
       switch (spec.state) {
         case "DESIGN":
-          writeFileSync(join(runDir, "design.md"), "# 设计\nscheduled_at timestamptz，到点自动 visible\n");
+          // 契约 27：守纪 agent 的 design.md 须含三节标题
+          writeFileSync(join(runDir, "design.md"), "# 设计\n## 动机与范围\n定时发布\n## 技术方案\nscheduled_at timestamptz，到点自动 visible\n## 行为契约\nMUST 幂等\n");
           return { ok: true, summary: "设计完成", artifacts: ["design.md"], evidence: [] };
         case "PLAN":
           writeFileSync(join(runDir, "tasks.md"), "# 任务\n- [ ] T1 修好测试\n");
@@ -71,7 +72,7 @@ function createScriptedRunner(): StepRunner & { calls: StepSpec[] } {
           };
         }
         case "RESEARCH":
-          writeFileSync(join(runDir, "conclusion.md"), "# 结论\n不需要 SSR。\n");
+          writeFileSync(join(runDir, "conclusion.md"), "# 调研\n## 结论\n不需要 SSR。\n## 依据\n源码实测\n## 引用清单\n- README\n");
           return ok(["conclusion.md"]);
         default:
           return ok();

@@ -7,6 +7,7 @@ import type { EngineEvent, GateDecision, PathId, RunId, RunRecord, StateId, Step
 import type { Ledger } from "./ledger";
 import { chainFor, PATHS, type PathDef } from "./paths";
 import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, tick } from "./tasks";
+import { ARTIFACT_FILE, artifactDefect } from "./artifacts";
 import { masksExitCode } from "../agent/step-runner";
 
 export interface ResourceProvider {
@@ -41,7 +42,7 @@ export interface EngineDeps {
 
 const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
   CLARIFY: "澄清需求：就模糊点向用户提问（每行以 ❓ 开头），无问题则产出理解摘要",
-  DESIGN: "写 design.md（动机与范围/技术方案/行为契约），保存到运行目录",
+  DESIGN: "写 design.md（动机与范围/技术方案/行为契约，节用 markdown 标题——缺节不放行），保存到运行目录",
   PLAN: "基于 design.md 写 tasks.md（原子任务清单，每个任务一行以 `- [ ] ` 开头、行内含文件/步骤/验收命令——引擎按 `- [ ]` 行逐任务驱动 IMPLEMENT，无此格式不被接受；验收命令须可失败——优先裸命令（npm test/grep -q/diff），管道末段须为可断言命令（grep/test/diff/jq 等），echo/true/$(…)/末段 head|tail 管道会被机器剔除）",
   IMPLEMENT: "按 tasks.md 逐任务实现（TDD：先红后绿），完成后在 tasks.md 勾销",
   VERIFY: "运行项目验证命令（测试/构建/lint），逐条记录命令与 exit code。证据纪律：evidence 只能包含本步用 bash 工具真实逐条执行的命令——用 read 查看文件不算执行（要看内容就跑 cat）；探索性复合命令（含 ; 或 || 或 $(）不要写进 evidence，需要验证就单独重跑该命令",
@@ -49,9 +50,9 @@ const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
   ROOT_CAUSE: "定位根因：数据流追踪，给出证据链",
   FIX: "按根因修复（最小 diff，不顺手重构）",
   REVIEW: "审查变更：spec 符合度 + 代码质量两轴",
-  RESEARCH: "调研并产出 conclusion.md（结论 + 依据 + 引用）",
+  RESEARCH: "调研并产出 conclusion.md（结论/依据/引用清单，节用 markdown 标题——缺节不放行）",
   DEBUG: "诊断 VERIFY 失败：重跑失败命令，定位根因与最小修复方案，写入运行目录 diagnosis-latest.md（修复态会自动读取）。写完文件后必须继续在回复中给出 yaml 结果块结尾（ok/summary/artifacts/evidence），没有结果块即判失败",
-  PRD: "写 prd.md（背景与目标/用户故事/验收标准/非目标/优先级），保存到运行目录",
+  PRD: "写 prd.md（背景与目标/用户故事/验收标准/非目标/优先级与分期，节用 markdown 标题——缺节不放行），保存到运行目录",
 };
 
 const QA_MAX_ROUNDS = 5;
@@ -538,6 +539,7 @@ export class LoopEngine {
       }
     }
     if (state === "PLAN") return this.#runPlan(runDir, runId, def, request, worktree, tier);
+    if (ARTIFACT_FILE[state]) return this.#runArtifactState(runDir, runId, def, state, request, worktree, tier); // 契约 27
     if (state !== "IMPLEMENT") return this.#runStep(runDir, runId, def, state, request, worktree, undefined, tier);
     const tasksPath = join(runDir, "tasks.md");
     if (!existsSync(tasksPath)) return this.#runStep(runDir, runId, def, state, request, worktree, undefined, tier); // 无任务清单则单步（鲁棒降级）
@@ -570,6 +572,19 @@ export class LoopEngine {
       }
     }
     return { ok: true, summary: `完成 ${tasks.length} 个任务`, artifacts: ["tasks.md"], evidence: last.evidence, ...(usage ? { usage } : {}) };
+  }
+
+  /** 产物文档节校验（契约 27，#runPlan 同模式）：design.md/conclusion.md/prd.md 完成后查必需节——
+   *  节骨架此前只是提示词约定，模型写成一坨长文也能放行；缺陷按普通 step_fail 扣 budget（有界），
+   *  原因注入重试指令（machineFail）；文件不存在不在此判（产物非空校验归 step-runner）。 */
+  async #runArtifactState(runDir: string, runId: RunId, def: PathDef, state: StateId, request: string, worktree: string | undefined, tier: Tier | undefined): Promise<StepResult> {
+    const r = await this.#runStep(runDir, runId, def, state, request, worktree, undefined, tier);
+    if (!r.ok) return r;
+    const defect = artifactDefect(state, runDir, tier);
+    if (!defect) return r;
+    this.machineFail.set(runId, defect);
+    this.#emit({ type: "run_warning", runId, note: `${state} 产物校验失败：${defect}` });
+    return { ok: false, summary: defect, artifacts: [], evidence: r.evidence };
   }
 
   /** PLAN 产物机器校验（台账 1107 复盘）：tasks.md 存在却无 `- [ ]` 行（模型写成「## 任务 N」标题式）= 格式不契约，
