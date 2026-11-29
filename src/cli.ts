@@ -1,6 +1,6 @@
 // genpi 入口：数据根独立 → 配置 → pi 扩展继承清理 → 凭证检查 → TUI；install/uninstall/list/update 顶层命令（对齐 pi 习惯）/--resume/--demo-run/--selftest
-import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyDataRoot, hasCredentials, resolveConfig } from "../src/config";
 import { VERSION, runDemoMode, runTui } from "../src/tui/app";
@@ -9,9 +9,54 @@ import { createFsLedger } from "../src/engine/ledger";
 import { createShellExec, executeCleanup, planCleanup } from "../src/engine/worktree";
 import { encodeCwd, executeSessionCleanup, planSessionCleanup, pruneEmptySessionDirs } from "../src/engine/sessions";
 
+/** CLI 帮助（用户第一触点）：与 README「使用」节保持同步——新能力必须进这里，否则用户只能靠读源码发现 */
+const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌 pi）
+
+用法：
+  genpi                       在项目目录打开 TUI，直接描述需求
+  genpi --resume <runId>      从台账恢复中断的循环
+  genpi --demo-run            无模型演示模式（无需凭证）
+  genpi --selftest            自检：数据根/配置/方法论资源/SDK
+  genpi --version | --help
+
+清理（干跑列示，--force 执行；台账 .genpi/runs 永久保留）：
+  genpi clean [--force]                 终态 run 的 worktree/分支（未推送分支自动保留防丢）
+  genpi clean --sessions [--orphans] [--force]
+                                        会话转录：仅 done/rejected run 索引的文件 + 孤儿目录；
+                                        --orphans 才列示白名单外未知来源目录（逐条核对）
+
+扩展（与 pi 一致，仅对 genpi 生效，装于 ~/.genpi）：
+  genpi install <source> | uninstall <名称> | list | update [名称]
+
+TUI 内（单输入框，相位决定语义）：
+  直接描述需求                → 自动路由 feature/bugfix/research/prd（模型判断，启发式兑底）
+  0 <问题>                    → 直答：不建 run、不落文档、会话只读（read/grep/find/ls）
+  1|2|3|4 <需求>              → 强制路径 feature/bugfix/research/prd（零路由延迟）
+  直答后的问句形追问          → 粘性续答，不重路由
+  运行中直接打字              → steering 插话（路由中输入入队不丢字）
+  ⏸ 门禁：a 批准 · c <意见> 打回 · r 终止 · p 预览
+  ESC 中断当前步骤（run 搁置可续）· Ctrl-C ×2 退出（台账实时落盘）
+  /genpi log [n]              → 转移史（路由决策/预算/验证诊断）
+  /genpi-stop                 → 运行中：搁置可续；欢迎期对搁置 run：真丢弃
+  /model /theme /new /resume   → pi 原生命令透传
+
+配置：<项目>/.genpi/config.json
+  mrTarget · branchPrefix · worktreeDir · budget · worktreeSetup（如 "npm ci"）
+  models.{implementer,reviewer,router}（"prov/model-id"）
+  persistStepSessions: false  → 步骤会话不落盘（索引照常，审计靠台账，零磁盘增长）
+
+产物：<项目>/.genpi/{config.json, runs/<runId>/, routing.jsonl, conversation.md}
+文档：README.md · docs/onboarding.md`;
+
 export async function main(argv: string[]): Promise<number> {
   if (argv.includes("--version")) {
     console.log("genpi " + VERSION);
+    return 0;
+  }
+  // 自审九遍（用户视角）：此前无 --help——新用户第一次敲 genpi --help 得到的是「需要 TTY」错误。
+  // 帮助是用户的第一触点，必须列出全部能力（含今日新增：clean --sessions / 0 直答 / 只读 chat / persistStepSessions）。
+  if (argv.includes("--help") || argv.includes("-h") || argv[0] === "help") {
+    console.log(HELP_TEXT);
     return 0;
   }
   if (argv.includes("--demo-run")) {
@@ -216,6 +261,28 @@ async function selftest(): Promise<number> {
     checks.push({ name: "pi SDK 可 import", ok: true });
   } catch {
     checks.push({ name: "pi SDK 可 import", ok: false });
+  }
+  // 自审九遍（用户视角）：上面四项只验「装得上」，今日新增的 SDK 依赖面一项没盖——用户升级 pi 后 --selftest 全绿，
+  // 却在 TUI 里才发现只读护栏失效。补两项真会话探测（零模型、零凭证，与金丝雀同思路）：
+  try {
+    const pi = await import("@earendil-works/pi-coding-agent");
+    const { chatToolPolicy, CHAT_READONLY_TOOLS } = await import("./router");
+    const probe = mkdtempSync(join(tmpdir(), "genpi-selftest-"));
+    const services = await pi.createAgentSessionServices({ cwd: probe, agentDir: join(probe, ".genpi") });
+    const { session } = await pi.createAgentSessionFromServices({ services, sessionManager: pi.SessionManager.inMemory() });
+    // ① 只读工具白名单真的清掉写工具（v3⑥ 护栏前提；setActiveToolsByName 若改语义则红）
+    session.setActiveToolsByName([...CHAT_READONLY_TOOLS]);
+    const ro = session.getActiveToolNames();
+    const readonlyOk = ["read", "grep", "find", "ls"].every((t) => ro.includes(t)) && ["bash", "edit", "write"].every((t) => !ro.includes(t));
+    // ② inMemory 会话仍能生成 sessionId（persistStepSessions=false 时审计索引不丢）
+    const sidOk = /^[0-9a-f-]{36}$/i.test(session.sessionManager.getSessionId());
+    await session.dispose();
+    rmSync(probe, { recursive: true, force: true });
+    checks.push({ name: `只读工具白名单生效（${chatToolPolicy().length} 项策略）`, ok: readonlyOk });
+    checks.push({ name: "内存会话 sessionId 可用（审计索引前提）", ok: sidOk });
+  } catch (e) {
+    checks.push({ name: "SDK 真会话探测", ok: false });
+    console.log(`  ↳ ${String(e).slice(0, 120)}`);
   }
   let failed = 0;
   for (const c of checks) {

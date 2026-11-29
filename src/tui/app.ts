@@ -381,6 +381,26 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     await engine.stop(runId);
   }
 
+  /** /genpi log [n]：查看当前/最近 run 的转移史尾部（T30 观测性；目标=当前 run→最近完成轮→台账最新）。
+   *  自审九遍（可发现性）：此前只在 input handler 正则分支——pi 命令面板列不出来，用户只能靠读 README。
+   *  抽成共用函数，registerCommand("genpi-log") 与原正则分支都调它（行为不变，只加可发现性）。 */
+  function showGenpiLog(n: number): Promise<void> {
+    return (async () => {
+      try {
+        const target = currentRunId ?? lastDone?.runId ?? (await ledger.listRuns(opts.projectRoot)).at(-1)?.id;
+        if (!target) {
+          say("（还没有任何 run）");
+          return;
+        }
+        const dir = await ledger.runDir(opts.projectRoot, target);
+        const raw = readFileSync(join(dir, "phase-history.jsonl"), "utf8").split("\n").filter(Boolean);
+        say(`📋 ${target} 最近转移：\n${formatHistoryLines(raw, n)}`);
+      } catch {
+        say("（历史不可读：run 可能已清理）");
+      }
+    })();
+  }
+
   function artifactPreview(path: string): string {
     try {
       const abs = path.startsWith("/") ? path : join(opts.projectRoot, ".genpi", "runs", path);
@@ -525,6 +545,11 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       description: "运行中 run 搁置（台账保留，可 --resume 续跑）；欢迎期对搁置 run 则终态丢弃（⏸ 提示不再出现）",
       handler: () => stopActiveRun(), // 实现共享 stopActiveRun（Q&A 期输入分支同用，自洽修复）
     });
+    // /genpi-log [n]：可发现性——进 pi 命令面板（原 /genpi log 正则分支保留兼容，两者共用 showGenpiLog）
+    pi.registerCommand("genpi-log", {
+      description: "查看当前/最近 run 的转移史尾部（路由决策/预算/验证诊断）；参数 n=行数，缺省 15",
+      handler: (args) => showGenpiLog(Number(args.trim()) || 15), // registerCommand 要求返回 Promise（showGenpiLog 已返回）
+    });
     // 交互v3 α：升级工具——只读直答会话中，模型判定「需要改代码/产出文档」时自觉调用，从问答升级为工作 run
     // （意图升级取代意图预判：只读会话先试答，试不出来再升级；对话上下文经 conversation.md 自动带入 run 首步）。
     // 仅在只读会话激活（chatToolPolicy）；工作路径恢复全集后自然失活。不直接启动 run：用户 1-4 前缀或下一句输入走正常路由。
@@ -612,21 +637,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       const logm = /^\/genpi\s+log(\s+(\d+))?$/i.exec(text);
       if (logm) {
         echoUser();
-        const n = Number(logm[2] ?? 15);
-        void (async () => {
-          try {
-            const target = currentRunId ?? lastDone?.runId ?? (await ledger.listRuns(opts.projectRoot)).at(-1)?.id;
-            if (!target) {
-              say("（还没有任何 run）");
-              return;
-            }
-            const dir = await ledger.runDir(opts.projectRoot, target);
-            const raw = readFileSync(join(dir, "phase-history.jsonl"), "utf8").split("\n").filter(Boolean);
-            say(`📋 ${target} 最近转移：\n${formatHistoryLines(raw, n)}`);
-          } catch {
-            say("（历史不可读：run 可能已清理）");
-          }
-        })();
+        void showGenpiLog(Number(logm[2] ?? 15)); // fire-and-forget（T37：input handler 不得 await 异步链）
         return { action: "handled" };
       }
       // 门禁期预览命令：p 拉取审批对象内容（按需，不默认刷屏）
