@@ -88,7 +88,8 @@ export function routeUserInput(
   if (phase === "idle" && !currentRunId && hasPendingResume && /^(继续|continue|resume|续跑)$/i.test(text)) {
     return { target: "resume" };
   }
-  // 交互v2#3：直答会话中的问句形追问直接续答——省 ~7.5s 重路由、防「存疑就工作」中途劫持多轮问答；
+  // 交互v2#3：直答会话中的问句形追问直接续答——省重路由延迟、防「存疑就工作」中途劫持多轮问答
+  // （v2.3 偏置已反转为「问答存疑选 chat」，但模型判定仍有概率性，粘性仍是零成本的兜底）；
   // 非问句或带前缀输入照常路由退出（交付动词已被 isQuestionShaped 排除，工作意图不会被困）
   if (phase === "idle" && !currentRunId && chatSticky && !parsePrefix(text).path && isQuestionShaped(text)) {
     return { target: "chat-continue" };

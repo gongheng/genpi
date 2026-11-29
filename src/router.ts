@@ -93,6 +93,34 @@ export function maxTier(a: Tier, b: Tier): Tier {
 }
 
 /** 模型路由：一次性小会话，失败抛错由上层兜底。opts.model（T38/F8）：models.router 指定的小快模型，缺省全局默认。 */
+/** 路由分类提示词（契约 26：偏置与边界是行为契约的一部分，导出供单测钉住——提示词改动必须过 router.test ㉓ + router.live）。
+ *  偏置反转（v2.3，D1）：v3⑥ 只读 chat 后误判代价已不对称——误进 chat ≈ 一次升级往返（只读会话答不了会提示 start_run），误进 research ≈ 一个 run + 一份文档 + 用户手动丢弃；
+ *  旧偏置「存疑就工作不闲聊」是只读化之前写的，不反转则「简单问答必产文档」（台账 -1040）永续。边界：答案在仓外需联网查证的（价格/市售/最新版本）只读会话答不了 → research（台账 1623）。 */
+export function buildRouterPrompt(request: string, lastRunRequest?: string): string {
+  const hasLastRun = lastRunRequest !== undefined;
+  return [
+    "把下面的用户请求分类为五选一，只依据请求文本判断：",
+    "chat=问候/致谢/闲聊；或只读问答——解释代码、说明原因、概念/用法/安装等，只需直接回答，不改代码、不产出文档（回答前需要读几个文件也算 chat）。",
+    "feature=做新功能或改动代码；bugfix=要你修复问题/报错/异常（是要你修，不是问为什么）。",
+    "research=需要系统性调研并产出结论文档（方案建议/选型/可行性），或答案在仓库之外需联网查证（价格/市售/最新版本/他人项目）；prd=只产出需求文档。",
+    "判定原则：问答拿不准 chat 还是 research 时选 chat——只读会话答不了会自动提示升级为工作循环，代价很低；但带明确交付动词（加/改/修/实现/重构/写份）且无调研词（调研/对比/选型/方案）的请求必须进 feature/bugfix。",
+    "同时判断（仅 feature 需要，其余路径 tier 照填 t1）：",
+    "tier: t0=单文件微改动/补测试/改文案；t2=触达认证/加密/数据迁移/公共契约；t1=其余常规；存疑就高不就低",
+    "waive: yes=需求已含验收标准/复现命令等完整证据无需澄清；no=仍需澄清",
+    "title: 不超过12字的动宾短语标题（如「抽取通用开发框架」），概括需求目标，禁止照抄原话",
+    ...(hasLastRun
+      ? [
+          `上一轮已完成的需求（可能被承接）：${lastRunRequest.slice(0, 80)}`,
+          "followup: yes=本请求承接上一轮（追问/深化/据其行动/在其产物上继续）；no=独立新任务；默认 no",
+        ]
+      : []),
+    `请求：${request}`,
+    hasLastRun
+      ? "只输出如下六行，不要其他内容：\npath: feature|bugfix|research|prd|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nfollowup: yes|no\nreason: 不超过15字的理由"
+      : "只输出如下五行，不要其他内容：\npath: feature|bugfix|research|prd|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nreason: 不超过15字的理由",
+  ].join("\n");
+}
+
 export async function classifyWithModel(
   request: string,
   ctx?: { lastRun?: { runId: string; request: string } },
@@ -108,27 +136,7 @@ export async function classifyWithModel(
     thinkingLevel: ROUTER_THINKING_LEVEL,
   });
   try {
-    await session.prompt(
-      [
-        "把下面的用户请求分类为五选一，只依据请求本身判断：",
-        "feature=做新功能或改动代码；bugfix=修复问题/报错/异常；research=只读调研分析，不改代码；prd=只产出需求文档（PRD），不写代码；chat=闲聊/问候/致谢/与开发工作无关的对话，或一句话可直接回答的简单提问（无需产出文档或改代码）。",
-        "存疑就工作不闲聊：拿不准 chat 还是 research/prd 时，选 research/prd。",
-        "同时判断（仅 feature 需要，其余路径 tier 照填 t1）：",
-        "tier: t0=单文件微改动/补测试/改文案；t2=触达认证/加密/数据迁移/公共契约；t1=其余常规；存疑就高不就低",
-        "waive: yes=需求已含验收标准/复现命令等完整证据无需澄清；no=仍需澄清",
-        "title: 不超过12字的动宾短语标题（如「抽取通用开发框架」），概括需求目标，禁止照抄原话",
-        ...(ctx?.lastRun
-          ? [
-              `上一轮已完成的需求（可能被承接）：${ctx.lastRun.request.slice(0, 80)}`,
-              "followup: yes=本请求承接上一轮（追问/深化/据其行动/在其产物上继续）；no=独立新任务；默认 no",
-            ]
-          : []),
-        `请求：${request}`,
-        ctx?.lastRun
-          ? '只输出如下六行，不要其他内容：\npath: feature|bugfix|research|prd|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nfollowup: yes|no\nreason: 不超过15字的理由'
-          : '只输出如下五行，不要其他内容：\npath: feature|bugfix|research|prd|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nreason: 不超过15字的理由',
-      ].join("\n"),
-    );
+    await session.prompt(buildRouterPrompt(request, ctx?.lastRun?.request));
     const text = session.getLastAssistantText() ?? "";
     const path = /path:\s*(feature|bugfix|research|prd|chat)/i.exec(text)?.[1]?.toLowerCase() as RouteResult["path"] | undefined;
     const tierRaw = /tier:\s*(t[012])/i.exec(text)?.[1]?.toLowerCase();

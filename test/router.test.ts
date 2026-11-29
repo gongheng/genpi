@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatToolPolicy, heuristicRoute, isQuestionShaped, maxTier, parsePrefix, polishTitle, routeRequest } from "../src/router";
+import { buildRouterPrompt, chatToolPolicy, heuristicRoute, isQuestionShaped, maxTier, parsePrefix, polishTitle, routeRequest } from "../src/router";
 
 describe("router", () => {
   it("① 启发式：research 优先于 bugfix（'调研修复方案'→research）", () => {
@@ -190,5 +190,21 @@ describe("router", () => {
     expect(heuristicRoute("Thank you!").path).toBe("chat");
     expect(heuristicRoute("Thanks").path).toBe("chat");
     expect(heuristicRoute("thanks, 帮我加个日志").path).toBe("feature"); // 非整句：不误伤
+  });
+
+  it("㉓ 提示词契约（契约 26，D1 偏置反转）：问答存疑选 chat；旧偏置句必须消失；仓外答案边界→research；交付动词保底；lastRun 决定六行/五行", () => {
+    const p = buildRouterPrompt("路由的逻辑如何？");
+    expect(p).toContain("选 chat"); // 偏置已反转：问答拿不准选 chat
+    expect(p).not.toContain("存疑就工作不闲聊"); // 旧偏置句不得残留（反向守卫）
+    expect(p).toContain("联网"); // 台账 1623 边界：答案在仓外（价格/市售/最新版本）→ research
+    expect(p).toContain("必须进 feature/bugfix"); // 明确交付动词且无调研词：不得被反转洗进 chat
+    expect(p).toContain("tier 照填 t1"); // 实测模型会照「t1/no」真写 no——歧义已修
+    expect(p).toContain("五行");
+    expect(p).not.toContain("followup");
+    expect(p).toContain("请求：路由的逻辑如何？");
+    const q = buildRouterPrompt("接着上面做", "调研登录方案");
+    expect(q).toContain("六行");
+    expect(q).toContain("followup: yes");
+    expect(q).toContain("上一轮已完成的需求（可能被承接）：调研登录方案");
   });
 });
