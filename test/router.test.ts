@@ -135,4 +135,11 @@ describe("router", () => {
     await routeRequest("1 前缀强制需求", classify, { routerModel: "openai/gpt-5-mini" });
     expect(seen).toBeUndefined(); // 前缀强制不调模型
   });
+  it("⑯ 前缀 0 强制 chat（确定性直答出口）：剥离前缀、优先于模型、无 git 不降级", async () => {
+    expect(parsePrefix("0 这个函数干嘛的")).toEqual({ path: "chat", text: "这个函数干嘛的" });
+    const m = await routeRequest("0 这个函数干嘛的", async () => ({ path: "research", tier: "t1" as const, waive: false, title: "调研", reason: "模型说", by: "model" as const }));
+    expect(m).toMatchObject({ path: "chat", by: "prefix", text: "这个函数干嘛的" }); // 前缀优先于模型判定
+    const nogit = await routeRequest("0 看看啥情况", undefined, { allowCodePaths: false });
+    expect(nogit.path).toBe("chat"); // chat 与 worktree 无关，无 git 同样直答（前缀分支先于降级检查返回）
+  });
 });

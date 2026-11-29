@@ -50,10 +50,11 @@ export function heuristicRoute(request: string): RouteResult {
   return { path: "feature", tier, waive, title, reason: "默认：新功能/改动", by: "heuristic" };
 }
 
-/** 前缀强制：'1 xxx'→feature '2 xxx'→bugfix '3 xxx'→research '4 xxx'→prd。 */
-export function parsePrefix(request: string): { path?: PathId; text: string } {
-  const m = /^([1-4])\s+(.+)$/s.exec(request.trim());
+/** 前缀强制：'0 xxx'→chat（确定性直答出口，T27）'1 xxx'→feature '2 xxx'→bugfix '3 xxx'→research '4 xxx'→prd。 */
+export function parsePrefix(request: string): { path?: PathId | "chat"; text: string } {
+  const m = /^([0-4])\s+(.+)$/s.exec(request.trim());
   if (!m) return { text: request };
+  if (m[1] === "0") return { path: "chat", text: m[2].trim() }; // 0=直答：前缀优先于一切判定（与 1-4 同心智）
   const path = (["feature", "bugfix", "research", "prd"] as const)[Number(m[1]) - 1];
   return { path, text: m[2].trim() };
 }
