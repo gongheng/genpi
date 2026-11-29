@@ -87,4 +87,21 @@ describe("fs ledger", () => {
     for (let i = 1; i <= 51; i++) await ledger.appendConversation(root2, `l-${i}`);
     expect(readFileSync(join(root2, ".genpi", "conversation.md"), "utf8").split("\n").filter(Boolean)).toHaveLength(51);
   });
+  it("P4 路由日志（交互v2#1）：.genpi/routing.jsonl 逐路由 JSON 行追加（含 chat——不建 run 也有审计）；超 500 行裁到最近 250", async () => {
+    const root = mkd();
+    const ledger = createFsLedger();
+    await ledger.appendRouting(root, { ts: "2026-11-29T12:00:00.000Z", path: "chat", by: "model", tier: "t1", ms: 7300, text: "这个函数干嘛的" });
+    await ledger.appendRouting(root, { ts: "2026-11-29T12:00:01.000Z", path: "research", by: "prefix", text: "0 调研一下" });
+    const lines = readFileSync(join(root, ".genpi", "routing.jsonl"), "utf8").split("\n").filter(Boolean);
+    expect(lines).toHaveLength(2);
+    expect(JSON.parse(lines[0])).toMatchObject({ path: "chat", by: "model", ms: 7300 });
+    expect(JSON.parse(lines[1])).toMatchObject({ path: "research", by: "prefix" });
+    // 裁剪（渐进式，对齐 P3 语义）：第 501 次 append 触发裁到最近 250（q-252..q-501）
+    const root3 = mkd();
+    for (let i = 1; i <= 501; i++) await ledger.appendRouting(root3, { ts: `t${i}`, path: "chat", by: "model", text: `q-${i}` });
+    const l3 = readFileSync(join(root3, ".genpi", "routing.jsonl"), "utf8").split("\n").filter(Boolean);
+    expect(l3).toHaveLength(250);
+    expect(l3[0]).toContain("\"q-252\"");
+    expect(l3.at(-1)).toContain("\"q-501\"");
+  });
 });

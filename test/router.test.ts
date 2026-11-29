@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { heuristicRoute, parsePrefix, polishTitle, routeRequest } from "../src/router";
+import { heuristicRoute, isQuestionShaped, parsePrefix, polishTitle, routeRequest } from "../src/router";
 
 describe("router", () => {
   it("① 启发式：research 优先于 bugfix（'调研修复方案'→research）", () => {
@@ -141,5 +141,13 @@ describe("router", () => {
     expect(m).toMatchObject({ path: "chat", by: "prefix", text: "这个函数干嘛的" }); // 前缀优先于模型判定
     const nogit = await routeRequest("0 看看啥情况", undefined, { allowCodePaths: false });
     expect(nogit.path).toBe("chat"); // chat 与 worktree 无关，无 git 同样直答（前缀分支先于降级检查返回）
+  });
+  it("⑰ 问句形判定（交互v2 ②JIT提示/③chat粘性 共用）：问句形命中；交付动词/非问句排除——宁漏判不误判", () => {
+    for (const t of ["这个函数是干嘛的", "为什么这里要用锁？", "怎么理解这个状态机", "router 是干嘛的？", "这两个方案有什么区别？"]) {
+      expect(isQuestionShaped(t)).toBe(true);
+    }
+    for (const t of ["能不能把这个函数改一下？", "写份需求文档？", "帮我修一下登录", "加个日志", "实现一个搜索", "你好", ""]) {
+      expect(isQuestionShaped(t)).toBe(false); // 交付动词/非问句：提示与粘性双排除
+    }
   });
 });

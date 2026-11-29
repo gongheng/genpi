@@ -56,6 +56,13 @@ describe("输入分流（聊天单输入框的调度核心）", () => {
     expect(routeUserInput("routing", null, "补充：要支持手机端").target).toBe("routing-queue");
     expect(routeUserInput("routing", null, "").target).toBe("ignore"); // 空输入仍忽略
   });
+  it("⑧ chat 粘性（交互v2#3）：直答后问句形追问→chat-continue；无粘性/非问句/前缀照常 start；续跑判定在前", () => {
+    expect(routeUserInput("idle", null, "那它被谁调用？", false, true).target).toBe("chat-continue");
+    expect(routeUserInput("idle", null, "那它被谁调用？", false, false).target).toBe("start"); // 无粘性：照常路由
+    expect(routeUserInput("idle", null, "加个日志", false, true).target).toBe("start"); // 非问句（含交付动词）：粘性退出
+    expect(routeUserInput("idle", null, "1 加个日志", false, true).target).toBe("start"); // 前缀优先（明确意志不受粘性影响）
+    expect(routeUserInput("idle", null, "继续", true, true).target).toBe("resume"); // 续跑判定先于粘性
+  });
 });
 
 describe("ESC 输入判定（legacy + Kitty 键盘协议——Kitty 终端下 ESC 不是裸 \\x1b，旧比法死键）", () => {

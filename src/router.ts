@@ -59,6 +59,18 @@ export function parsePrefix(request: string): { path?: PathId | "chat"; text: st
   return { path, text: m[2].trim() };
 }
 
+/** 问句形判定（交互v2 ②JIT提示/③chat粘性 共用）：？结尾、疑问词开头或「是什么/干嘛的」类后缀，且不含交付动词（防「能不能改一下？」误入直答）。经验词表，可由 routing.jsonl 校准。 */
+export function isQuestionShaped(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  const question =
+    /[?？]$/.test(t) ||
+    /^(什么|怎么|为什么|为何|如何|哪个|哪些|谁|啥|几|多少|是不是|有没有|能不能|可不可以|请问)/.test(t) ||
+    /(是什么|是啥|是干嘛的|是干什么的|什么意思|什么作用|干嘛用|有什么区别|有啥区别)[?？!！。.~～\s]*$/i.test(t);
+  const deliverable = /(改|加|删|修|实现|重构|迁移|部署|上线|创建|新建|搭|建|写份?|生成)/.test(t);
+  return question && !deliverable;
+}
+
 /** 模型路由：一次性小会话，失败抛错由上层兜底。 */
 /** 模型路由：一次性小会话，失败抛错由上层兜底。opts.model（T38/F8）：models.router 指定的小快模型，缺省全局默认。 */
 export async function classifyWithModel(

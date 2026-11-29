@@ -15,6 +15,16 @@ export interface PhaseHistoryEntry {
   usage?: string;
 }
 
+export interface RoutingLogEntry {
+  ts: string;
+  path: string;
+  by: string;
+  tier?: string;
+  ms?: number;
+  /** 请求原文预览（64 字）——校准抽样用 */
+  text: string;
+}
+
 export interface Ledger {
   initRun(projectRoot: string, path: PathId, request: string, title?: string): Promise<{ runId: RunId; runDir: string }>;
   runDir(projectRoot: string, runId: RunId): Promise<string>;
@@ -22,6 +32,8 @@ export interface Ledger {
   readRun(runDir: string): Promise<RunRecord>;
   writeRun(runDir: string, rec: RunRecord): Promise<void>;
   appendHistory(runDir: string, entry: PhaseHistoryEntry): Promise<void>;
+  /** 交互v2#1：路由决策全量入史（含 chat——不建 run 也有审计；B 方案校准的持续数据源，补 T30 只记 run 的盲区） */
+  appendRouting(projectRoot: string, entry: RoutingLogEntry): Promise<void>;
   /** 会话滚动摘要（契约 24/E 底座）：run 终态追加一行；新 run 注入最近 n 条作背景 */
   appendConversation(projectRoot: string, line: string): Promise<void>;
   recentConversation(projectRoot: string, n?: number): Promise<string[]>;
@@ -109,6 +121,19 @@ export function createFsLedger(now: () => Date = () => new Date()): Ledger {
     },
     async appendHistory(runDir, entry) {
       await writeFile(join(runDir, "phase-history.jsonl"), `${JSON.stringify(entry)}\n`, { flag: "a" });
+    },
+    async appendRouting(projectRoot, entry) {
+      const dir = join(projectRoot, ".genpi");
+      await mkdir(dir, { recursive: true }); // 父目录自洽（对齐 appendConversation：生产中被 try/catch 吞过）
+      const p = join(dir, "routing.jsonl");
+      await writeFile(p, `${JSON.stringify(entry)}\n`, { flag: "a" });
+      // 滚动防护（对齐 P3/#6 会话摘要裁剪）：超 500 行裁到最近 250
+      try {
+        const lines = (await readFile(p, "utf8")).split("\n").filter(Boolean);
+        if (lines.length > 500) await writeFile(p, `${lines.slice(-250).join("\n")}\n`);
+      } catch {
+        /* 回读失败不影响 append 主流程 */
+      }
     },
     async appendConversation(projectRoot, line) {
       const dir = join(projectRoot, ".genpi");

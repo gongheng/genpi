@@ -12,7 +12,7 @@ import type { EngineEvent, GateDecision, PathId, StepRunner } from "../types";
 import { applyDataRoot } from "../config";
 import { bootstrap } from "../engine/bootstrap";
 import { fmtUsage } from "../engine/loop-engine";
-import { heuristicRoute, parsePrefix, routeRequest } from "../router";
+import { heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
 import { applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome } from "./screens";
 
 export const VERSION = pkg.version; // 单源：package.json（消 dual-maintenance 漂移）
@@ -66,8 +66,9 @@ export function routeUserInput(
   currentRunId: string | null,
   input: string,
   hasPendingResume = false,
+  chatSticky = false,
 ): {
-  target: "answer" | "gate" | "gate-hint" | "start" | "steer" | "resume" | "routing-queue" | "ignore";
+  target: "answer" | "gate" | "gate-hint" | "start" | "steer" | "resume" | "routing-queue" | "chat-continue" | "ignore";
   gateCommand?: GateCommand;
   hint?: string;
 } {
@@ -85,6 +86,11 @@ export function routeUserInput(
   // v1.7：空闲且有未完循环时，「继续」优先于新需求（新需求走 start 自动搁置）
   if (phase === "idle" && !currentRunId && hasPendingResume && /^(继续|continue|resume|续跑)$/i.test(text)) {
     return { target: "resume" };
+  }
+  // 交互v2#3：直答会话中的问句形追问直接续答——省 ~7.5s 重路由、防「存疑就工作」中途劫持多轮问答；
+  // 非问句或带前缀输入照常路由退出（交付动词已被 isQuestionShaped 排除，工作意图不会被困）
+  if (phase === "idle" && !currentRunId && chatSticky && !parsePrefix(text).path && isQuestionShaped(text)) {
+    return { target: "chat-continue" };
   }
   if (currentRunId) return { target: "steer" };
   return { target: "start" };
@@ -114,6 +120,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   let currentRunId: string | null = opts.resumeRunId ?? null;
   let currentPath: PathId = "feature";
   let answerResolver: ((a: string) => void) | null = null;
+  let chatSticky = false; // 交互v2#3：chat 直答后进入问答相位——问句形追问直接续答（不重路由）
   /** 上次中断的活跃 run（打开时提示，不自动复活；continue 续跑 / 新需求自动搁置，v1.7） */
   let pendingResume: string | null = null;
   /** routing 期输入缓冲（日常手感#1）：等路由那几秒打的字不丢——路由完成后注入 */
@@ -330,7 +337,12 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       // 整句闲聊（启发式即时命中）暂缓回显，防止与 pi 原生渲染重复
       const likelyChat = parsePrefix(request).path === "chat" || heuristicRoute(request).path === "chat"; // 0 前缀直答同样不预回显（防 T32 双渲染）
       if (!likelyChat) apiRef?.appendEntry("genpi/user", { text: `› ${request}` });
+      const t0 = Date.now();
       const route = await routeRequest(request, undefined, { allowCodePaths: opts.hasGit !== false, lastRun: lastDone ?? undefined, routerModel: config.models.router }); // T38/F8：models.router 小快模型降路由延迟与成本
+      // 交互v2#1：路由决策全量入史（含 chat——不建 run 也有审计；B 方案校准数据源）。写失败绝不阻塞路由
+      void ledger
+        .appendRouting(opts.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: request.slice(0, 64) })
+        .catch(() => {});
       if (route.path === "chat") {
         status(undefined);
         phase = "idle";
@@ -343,6 +355,9 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         void Promise.resolve(apiRef?.sendUserMessage(route.text, { deliverAs: "followUp" })).catch((e) => {
           say(`⚠ ${String(e)}`);
         });
+        chatSticky = true; // 交互v2#3：进入问答粘性相位——后续问句形追问直接续答
+        // 交互v2#4：chat 轮次入滚动背景（recentConversation 注入现成，后续 run 首步自动携带——「先问清楚再动手」不丢背景）
+        void ledger.appendConversation(opts.projectRoot, `- chat [chat/直答] ${route.text.slice(0, 40)} → pi 原生会话直答（无产物）`).catch(() => {});
         // routing 期缓冲的输入：作为后续消息排队补发（不丢字）
         for (const t of routingBuffer) {
           void Promise.resolve(apiRef?.sendUserMessage(t, { deliverAs: "followUp" })).catch((e) => say(`⚠ ${String(e)}`));
@@ -358,7 +373,13 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         pendingResume = null;
       }
       currentPath = route.path;
-      say(fmtRoute(route.path, route.reason, route.by, { tier: route.tier, waive: route.waive, title: route.title, followUp: route.followUp }));
+      // 交互v2#2：JIT 触达——问句形被判 research/prd 时事后提示 0 直答（路线行内换行，非选项屏，不违 screens 契约）；
+      // 显式前缀指定（如 4 xxx）是明确意志，不提示
+      const jitHint =
+        !parsePrefix(request).path && (route.path === "research" || route.path === "prd") && isQuestionShaped(request)
+          ? "\n💡 这类问答可用前缀 0 直答（不建 run、不落文档）"
+          : "";
+      say(fmtRoute(route.path, route.reason, route.by, { tier: route.tier, waive: route.waive, title: route.title, followUp: route.followUp }) + jitHint);
       // runId 创建即注入、提前进入 run 相位：初始 drive（CLARIFY/DESIGN…）期间 escape/steering 即可用；
       // v1.9：tier/CLARIFY 豁免随路由结果透传引擎（契约 20/21）
       // T37：绝不在 input handler 的 await 链上驱动引擎——engine.start 会一路 await 到 ask() 挂起（Q&A）
@@ -367,6 +388,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       // （实测：Q&A ❓ 后输入的答案无回显、无 hint、引擎收不到——「文字没了」根因）。
       // 后台驱动 + 异常自报；phase/currentRunId 仍以事件为准（run_done/run_stopped/gate_opened）。
       phase = "run";
+      chatSticky = false; // 交互v2#3：工作路径退出问答粘性
       void engine
         .start(currentPath, route.text, (id) => {
           currentRunId = id;
@@ -391,6 +413,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
 
   async function resumeRun(runId: string): Promise<void> {
     pendingResume = null;
+    chatSticky = false; // 交互v2#3：恢复工作相位，退出问答粘性
     say(`恢复运行 ${runId}…`);
     currentRunId = runId;
     phase = "run";
@@ -520,12 +543,19 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         void stopActiveRun();
         return { action: "handled" };
       }
-      const r = routeUserInput(phase, currentRunId, text, pendingResume !== null);
+      const r = routeUserInput(phase, currentRunId, text, pendingResume !== null, chatSticky);
       // T27：start 路由先行——chat 放行时不回显（pi 原生已记录用户消息），工作路径由 beginRun 内回显；
       // T37：start 只后台启动，handler 同步返回——input handler 的 await 链一旦吊住（路由/引擎驱动），
       // pi 主循环破在首条 prompt 上，后续输入全部静默落入 pendingUserInputs 缓冲（问答答案被吞根因）
       if (r.target === "start") {
         void beginRun(text);
+        return { action: "handled" };
+      }
+      if (r.target === "chat-continue") {
+        // 交互v2#3：粘性续答——不回显（pi 原生渲染已含用户输入，同 T27）、不重路由、不建 run；
+        // 同一通道复用 deliverAs:followUp 排队兑底（streaming 期连发不 throw）
+        void Promise.resolve(apiRef?.sendUserMessage(text, { deliverAs: "followUp" })).catch((e) => say(`⚠ ${String(e)}`));
+        void ledger.appendConversation(opts.projectRoot, `- chat [chat/直答] ${text.slice(0, 40)} → pi 原生会话续答（无产物）`).catch(() => {});
         return { action: "handled" };
       }
       echoUser();
