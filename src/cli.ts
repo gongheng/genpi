@@ -7,7 +7,7 @@ import { VERSION, runDemoMode, runTui } from "../src/tui/app";
 import { createExtManager, describeMigration, migrateInheritedPiConfig, resolveUninstallSource, sourceName } from "../src/ext-manager";
 import { createFsLedger } from "../src/engine/ledger";
 import { createShellExec, executeCleanup, planCleanup } from "../src/engine/worktree";
-import { executeSessionCleanup, planSessionCleanup, pruneEmptySessionDirs } from "../src/engine/sessions";
+import { encodeCwd, executeSessionCleanup, planSessionCleanup, pruneEmptySessionDirs } from "../src/engine/sessions";
 
 export async function main(argv: string[]): Promise<number> {
   if (argv.includes("--version")) {
@@ -179,11 +179,13 @@ async function cleanSessionsCli(force: boolean, projectRoot: string, agentDir: s
     const dirs = plan.filter((e) => e.kind === "dir").length;
     console.log(`可清理会话转录：${files} 个文件（终态 run 索引）+ ${dirs} 个目录（${orphans ? "孤儿 + 未知来源" : "孤儿"}）：`);
     for (const e of plan) console.log(`  ${e.kind === "dir" ? "[目录]" : "[文件]"} ${e.path}\n         ← ${e.reason}`);
-    console.log(`\n确认后执行：genpi clean --sessions --force${orphans ? " --orphans" : ""}（活跃 cwd 目录与非终态 run 的会话一律不动${orphans ? "；未知来源目录请逐条核对" : ""}）`);
+    console.log(`\n确认后执行：genpi clean --sessions --force${orphans ? " --orphans" : ""}（仅真终态 done/rejected 的会话入列；active/gate/stopped run 的目录、活跃 cwd 目录一律不动${orphans ? "；未知来源目录请逐条核对" : ""}）`);
     return 0;
   }
   const results = executeSessionCleanup(plan);
-  const pruned = pruneEmptySessionDirs(sessionsRoot, listDir);
+  // 空目录回收只针对本项目相关目录（项目根 + 各 run worktree 的编码）——其他项目的空目录不归本项目管
+  const ownedDirs = new Set([encodeCwd(projectRoot), ...runs.flatMap((r) => (r.worktree ? [encodeCwd(r.worktree)] : []))]);
+  const pruned = pruneEmptySessionDirs(sessionsRoot, listDir, ownedDirs);
   let failed = 0;
   for (const r of results) {
     if (!r.ok) failed++;

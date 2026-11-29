@@ -2,8 +2,9 @@
 // 此前只写不删、run.sessionIds 也从未写入——成本付了、审计索引没有、磁盘只增不减。本模块补齐回收面：
 //   ① 终态 run 索引到的会话文件（sessionIds 落账后可精确定位）
 //   ② 孤儿目录：cwd 编码对应的原目录已不存在（测试残留 / 已删 worktree）
-// 终态 = done/rejected/stopped（与 engine 一致；stopped 可 resume，但其 worktree 已不存在时转录也无续跑价值）。
-// active/gate run 的 worktree 目录进保护集任何模式不动；活跃 cwd 目录、未被任何 run 索引的文件一律不动（干跑列示，--force 执行）。
+// 终态 = done/rejected（与 engine.resume 「不可恢复」判定对齐）。⚠ stopped 不是终态：ESC 中断/自动捆置/预算耗尽都是它，
+// 可 --resume 续跑，其会话转录是审计链的一部分——进保护集任何模式不动（genpi clean 对 stopped 有「未推送分支保留」防丢保护，会话清理没有同等保护，不得同等对待）。
+// active/gate/stopped run 的 worktree 目录一律不动；活跃 cwd 目录、未被任何 run 索引的文件一律不动（干跑列示，--force 执行）。
 import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -46,16 +47,18 @@ export function planSessionCleanup(
   },
 ): SessionCleanupEntry[] {
   const plan: SessionCleanupEntry[] = [];
-  const finished = runs.filter((r) => r.status === "done" || r.status === "rejected" || r.status === "stopped");
-  // ① 终态 run 索引的会话文件（按 cwd 目录：worktree 路径或项目根）
+  const finished = runs.filter((r) => r.status === "done" || r.status === "rejected"); // 真终态（stopped 可 resume，不算）
+  // ① 真终态 run 索引的会话文件。注意 cwd 分布：worktree 建立前的步骤（CLARIFY/DESIGN…）cwd 是项目根，
+  //    建立后（IMPLEMENT…）是 worktree——同一 run 的 sessionIds 可能跨两个目录，两个都查（?? 二选一会漏掉早期会话）
   const byDir = new Map<string, Set<string>>();
   for (const r of finished) {
     if (r.sessionIds.length === 0) continue;
-    const cwd = r.worktree ?? opts.projectRoot;
-    const dir = join(opts.sessionsRoot, encodeCwd(cwd));
-    const set = byDir.get(dir) ?? new Set<string>();
-    for (const sid of r.sessionIds) set.add(sid);
-    byDir.set(dir, set);
+    const dirs = r.worktree ? [join(opts.sessionsRoot, encodeCwd(r.worktree)), join(opts.sessionsRoot, encodeCwd(opts.projectRoot))] : [join(opts.sessionsRoot, encodeCwd(opts.projectRoot))];
+    for (const dir of dirs) {
+      const set = byDir.get(dir) ?? new Set<string>();
+      for (const sid of r.sessionIds) set.add(sid);
+      byDir.set(dir, set);
+    }
   }
   for (const [dir, sids] of byDir) {
     for (const f of opts.listDir(dir)) {
@@ -65,14 +68,14 @@ export function planSessionCleanup(
     }
   }
   // ② 孤儿目录：不解码（decodeCwd 不可逆，误判会删活项目会话）——用正向白名单：
-  //    候选目录 ∈ { 项目根, 终态 run 的 worktree } 的编码 且 该 cwd 已不存在 → 孤儿；
-  //    活跃/搁置 run 的 worktree 目录进「保护集」（--orphans 也不得触碰：run 可能 resume）；
+  //    候选目录 ∈ { 项目根, 真终态 run 的 worktree } 的编码 且 该 cwd 已不存在 → 孤儿；
+  //    非终态（active/gate/stopped）run 的 worktree 目录进「保护集」（--orphans 也不得触碰：run 可能 resume）；
   //    其余白名单外目录（pi /resume 的用户会话、其他项目）默认不动，--orphans 才按解码判存在性列示。
-  const known = new Map<string, string>(); // encodeCwd(cwd) → cwd（可判孤儿的白名单：项目根 + 终态 run 的 worktree）
+  const known = new Map<string, string>(); // encodeCwd(cwd) → cwd（可判孤儿的白名单：项目根 + 真终态 run 的 worktree）
   known.set(encodeCwd(opts.projectRoot), opts.projectRoot);
   for (const r of finished) if (r.worktree) known.set(encodeCwd(r.worktree), r.worktree);
-  const protectedDirs = new Set<string>(); // 活跃/gate run 的 worktree：任何模式都不动（stopped 已在终态集，可判孤儿）
-  for (const r of runs) if ((r.status === "active" || r.status === "gate") && r.worktree) protectedDirs.add(encodeCwd(r.worktree));
+  const protectedDirs = new Set<string>(); // 非终态 run 的 worktree：任何模式都不动（stopped 可 resume，其转录是审计链）
+  for (const r of runs) if (r.status !== "done" && r.status !== "rejected" && r.worktree) protectedDirs.add(encodeCwd(r.worktree));
   for (const d of opts.listDir(opts.sessionsRoot)) {
     if (!/^--.*--$/.test(d)) continue; // 只看 cwd 编码目录（根下可能有其他文件）
     if (protectedDirs.has(d)) continue;
@@ -113,11 +116,13 @@ export function executeSessionCleanup(plan: SessionCleanupEntry[]): { path: stri
   return results;
 }
 
-/** 清理 ① 后留下的空 cwd 目录（非孤儿但已无转录）：返回删除的目录数 */
-export function pruneEmptySessionDirs(sessionsRoot: string, listDir: (dir: string) => string[]): number {
+/** 清理 ① 后留下的空 cwd 目录（非孤儿但已无转录）：返回删除的目录数。
+ *  只删「本项目相关的」空目录（项目根或任一 run 的 worktree 编码）——其他项目的空目录不归本项目管，不动。 */
+export function pruneEmptySessionDirs(sessionsRoot: string, listDir: (dir: string) => string[], ownedDirs?: Set<string>): number {
   let n = 0;
   for (const d of listDir(sessionsRoot)) {
     if (!/^--.*--$/.test(d)) continue;
+    if (ownedDirs && !ownedDirs.has(d)) continue; // 非本项目目录：不动
     const full = join(sessionsRoot, d);
     try {
       if (statSync(full).isDirectory() && listDir(full).length === 0) {

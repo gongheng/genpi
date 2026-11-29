@@ -44,13 +44,14 @@ describe("clean --sessions：会话转录回收", () => {
     expect(decodeCwd(encodeCwd("/T/probe-x/proj"))).toBe("/T/probe/x/proj");
   });
 
-  it("② 规划：终态 run 的 sessionIds 精确命中（非终态/未索引不动）+ 孤儿目录走正向白名单（不解码）；--orphans 才列示未知来源", () => {
+  it("② 规划：真终态（done/rejected）的 sessionIds 精确命中；stopped/active/未索引不动；孤儿目录走正向白名单；--orphans 才列示未知来源", () => {
     const root = mkd("genpi-sess-plan-");
     const sessionsRoot = join(root, "sessions");
     const projectRoot = join(root, "proj"); // 存在
     mkdirSync(projectRoot, { recursive: true });
-    const liveWt = join(root, "wt-live"); // 终态 run 的 worktree（已删 → 白名单命中且不存在 → 孤儿）
-    const otherWt = join(root, "wt-other"); // 非终态 run 的 worktree（已删）——不入孤儿：活跃 run 的 cwd 目录不动
+    const liveWt = join(root, "wt-done"); // done run 的 worktree（已删 → 白名单命中且不存在 → 孤儿）
+    const stoppedWt = join(root, "wt-stopped"); // stopped run 的 worktree（已删）——保护集：可 resume，转录是审计链
+    const activeWt = join(root, "wt-active"); // active run 的 worktree（已删）——保护集
     const SID_DONE = "aaaaaaaa-1111-2222-3333-444444444444";
     const SID_STOPPED = "bbbbbbbb-1111-2222-3333-444444444444";
     const SID_ACTIVE = "cccccccc-1111-2222-3333-444444444444";
@@ -58,32 +59,36 @@ describe("clean --sessions：会话转录回收", () => {
     seed(sessionsRoot, projectRoot, SID_DONE);
     seed(sessionsRoot, projectRoot, SID_ACTIVE); // 活跃 run 的会话：不动
     seed(sessionsRoot, projectRoot, SID_UNINDEXED); // 未被任何 run 索引：不动（可能是 pi /resume 的用户会话）
-    seed(sessionsRoot, liveWt, SID_STOPPED);
-    seed(sessionsRoot, otherWt, "eeeeeeee-1111-2222-3333-444444444444");
+    seed(sessionsRoot, liveWt, SID_DONE);
+    seed(sessionsRoot, stoppedWt, SID_STOPPED);
+    seed(sessionsRoot, activeWt, SID_ACTIVE);
     seed(sessionsRoot, join(root, "test-leftover"), "ffffffff-1111-2222-3333-444444444444"); // 白名单外残留
 
     const runs = [
-      { id: "r-done", status: "done", sessionIds: [SID_DONE] },
-      { id: "r-stopped", status: "stopped", sessionIds: [SID_STOPPED], worktree: liveWt },
-      { id: "r-active", status: "active", sessionIds: [SID_ACTIVE], worktree: otherWt },
+      { id: "r-done", status: "done", sessionIds: [SID_DONE], worktree: liveWt },
+      { id: "r-stopped", status: "stopped", sessionIds: [SID_STOPPED], worktree: stoppedWt },
+      { id: "r-active", status: "active", sessionIds: [SID_ACTIVE], worktree: activeWt },
     ];
     const base = { sessionsRoot, projectRoot, cwdExists: (p: string) => existsSync(p), listDir };
     const plan = planSessionCleanup(runs, base);
     const files = plan.filter((e) => e.kind === "file").map((e) => e.path);
     const dirPaths = plan.filter((e) => e.kind === "dir").map((e) => e.path);
 
-    expect(files.some((f) => f.includes(SID_DONE))).toBe(true); // 终态索引 → 入列
-    expect(files.some((f) => f.includes(SID_ACTIVE))).toBe(false); // 活跃 run → 不动
+    expect(files.filter((f) => f.includes(SID_DONE)).length).toBe(2); // done 索引的两份转录（项目根 + worktree）→ 均入列
+    expect(files.some((f) => f.includes(SID_STOPPED))).toBe(false); // stopped（可 resume）→ 不动，即使 worktree 已删
+    expect(files.some((f) => f.includes(SID_ACTIVE))).toBe(false); // active → 不动
     expect(files.some((f) => f.includes(SID_UNINDEXED))).toBe(false); // 未索引 → 不动
-    expect(dirPaths).toEqual([join(sessionsRoot, encodeCwd(liveWt))]); // 终态 run 已删 worktree → 孤儿
+    expect(dirPaths).toEqual([join(sessionsRoot, encodeCwd(liveWt))]); // 只有 done run 的已删 worktree → 孤儿
     expect(dirPaths.some((d) => d.includes(encodeCwd(projectRoot)))).toBe(false); // 项目根存在 → 不是孤儿
-    expect(dirPaths.some((d) => d.includes(encodeCwd(otherWt)))).toBe(false); // 活跃 run 的 worktree 目录 → 不动（即使已删）
+    expect(dirPaths.some((d) => d.includes(encodeCwd(stoppedWt)))).toBe(false); // stopped 的 worktree 目录 → 保护集不动
+    expect(dirPaths.some((d) => d.includes(encodeCwd(activeWt)))).toBe(false); // active 的 worktree 目录 → 保护集不动
     expect(dirPaths.some((d) => d.includes("test-leftover"))).toBe(false); // 白名单外 → 默认不动
 
-    // --orphans：白名单外且解码路径不存在 → 入列（带「请核对」语义；解码失真时宁可不列）
+    // --orphans：保护集仍优先（stopped/active 目录不得因「白名单外」被绕过），只多列真正的未知来源
     const plan2 = planSessionCleanup(runs, { ...base, includeUnknown: true });
     const unknown = plan2.filter((e) => e.kind === "dir" && e.reason.startsWith("未知来源"));
     expect(unknown.map((e) => e.path)).toEqual([join(sessionsRoot, encodeCwd(join(root, "test-leftover")))]);
+    expect(plan2.filter((e) => e.kind === "dir").some((e) => e.path.includes(encodeCwd(stoppedWt)))).toBe(false); // --orphans 也不绕过 stopped 保护
   });
 
   it("③ 执行：文件/目录删除、已不存在幂等；空目录回收只清空目录", () => {
@@ -108,5 +113,13 @@ describe("clean --sessions：会话转录回收", () => {
     expect(pruned).toBe(1);
     expect(existsSync(join(sessionsRoot, encodeCwd(projA)))).toBe(false);
     expect(existsSync(join(sessionsRoot, encodeCwd(projB)))).toBe(true);
+    // ownedDirs 白名单：非本项目的空目录不动（活跃项目恰无会话时，共目录不得被本项目 clean 顺手删掉）
+    const projC = join(root, "c"); // 其他项目：空目录
+    mkdirSync(join(sessionsRoot, encodeCwd(projC)), { recursive: true });
+    mkdirSync(join(sessionsRoot, encodeCwd(projA)), { recursive: true }); // 本项目：空目录
+    const pruned2 = pruneEmptySessionDirs(sessionsRoot, listDir, new Set([encodeCwd(projA)]));
+    expect(pruned2).toBe(1);
+    expect(existsSync(join(sessionsRoot, encodeCwd(projA)))).toBe(false);
+    expect(existsSync(join(sessionsRoot, encodeCwd(projC)))).toBe(true); // 他项目空目录保留
   });
 });
