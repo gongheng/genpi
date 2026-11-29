@@ -19,10 +19,10 @@ export interface RouteResult {
 const RESEARCH_KW = /调研|调查|研究|对比|选型|可行性|分析一下|方案比较|research|compare|evaluate|survey/i;
 const BUGFIX_KW = /修复|修一下|改好|bug|报错|错误|崩溃|异常|不工作|不刷新|失败|挂了|fix|broken|crash|error/i;
 const PRD_KW = /prd|需求文档|产品需求文档|写份?需求/i;
-const T0_KW = /补个?(测试|用例)|改.{0,4}(文案|错别字|注释)|(文案|错别字)有?(错|要改)|typo|小改一?点?/i;
+const T0_KW = /补(一|两)?个?(测试|用例)|改.{0,4}(文案|错别字|注释)|(文案|错别字)有?(错|要改)|typo|小改一?点?/i;
 const T2_KW = /认证|鉴权|加密|数据迁移|公共契约|安全审查|影响\s*(3|三)\s*个?(以上)?模块/i;
 const WAIVE_KW = /验收标准|验收命令|复现步骤|复现命令|acceptance\s*criteria|无需澄清|不用问/i;
-const CHAT_KW = /^(你好|您好|hi|hello|hey|在吗|谢谢|多谢|感谢|好的|嗯+|ok|okay|收到|再见|拜拜|辛苦了)[!！。.~～\s]*$/i; // 整句精确匹配才放行——含工作意图不误伤
+const CHAT_KW = /^(你好|您好|hi|hello|hey|在吗|谢谢|多谢|感谢|好的|嗯+|ok|okay|收到|再见|拜拜|辛苦了|thanks?(\s+a\s*lot|\s+so\s+much)?|thank\s*you)[!！。.~～\s]*$/i; // 整句精确匹配才放行——含工作意图不误伤
 const FOLLOWUP_KW = /这个|上述|上面|刚才|上一?轮|据此|接着|深入|在其?基础上|按这个/; // 契约 24/A 兜底：指代词命中且存在上轮才承接
 
 /** 本地标题修饰兑底（无模型/失败时）：剥前缀语气词 → 取首语义段 → 截 16 字（英文按词边界，避免半截词）；空则退回原文前 16 字。 */
@@ -81,6 +81,17 @@ export function chatToolPolicy(): string[] {
 }
 
 /** 模型路由：一次性小会话，失败抛错由上层兜底。 */
+/** 路由会话装配（实测 2026-11-29）：默认装配带 22 个工具 / 17.7k 字符系统提示 / settings 的 thinking=high，
+ *  单次 6.2s·12.5k input token·$0.02；分类是 5 选 1 文本任务，不需要工具也不需要深推理——精简为 noTools + low 后
+ *  ~1.1s·447 token·$0.0001，且判定准确率不降（high 的「过度思考」反把代码问答判成 research）。SDK 按模型能力 clamp thinking，不支持的模型自动回落。 */
+const ROUTER_THINKING_LEVEL = "low" as const;
+
+/** tier 取高（契约 20「存疑就高」）：模型与启发式各有漏判，只升不降——T0 短链（跳过澄清/设计/审查）不会被任一方的低估放宽 */
+export function maxTier(a: Tier, b: Tier): Tier {
+  const rank: Record<Tier, number> = { t0: 0, t1: 1, t2: 2 };
+  return rank[a] >= rank[b] ? a : b;
+}
+
 /** 模型路由：一次性小会话，失败抛错由上层兜底。opts.model（T38/F8）：models.router 指定的小快模型，缺省全局默认。 */
 export async function classifyWithModel(
   request: string,
@@ -93,6 +104,8 @@ export async function classifyWithModel(
   const { session } = await pi.createAgentSession({
     sessionManager: pi.SessionManager.inMemory(),
     ...(model ? { model: model as never } : {}),
+    noTools: "all", // 分类不查代码：工具文档占了系统提示 16k 字符，且会诱发「先 read 再判」的离群延迟
+    thinkingLevel: ROUTER_THINKING_LEVEL,
   });
   try {
     await session.prompt(
@@ -100,7 +113,7 @@ export async function classifyWithModel(
         "把下面的用户请求分类为五选一，只依据请求本身判断：",
         "feature=做新功能或改动代码；bugfix=修复问题/报错/异常；research=只读调研分析，不改代码；prd=只产出需求文档（PRD），不写代码；chat=闲聊/问候/致谢/与开发工作无关的对话，或一句话可直接回答的简单提问（无需产出文档或改代码）。",
         "存疑就工作不闲聊：拿不准 chat 还是 research/prd 时，选 research/prd。",
-        "同时判断（仅 feature 需要，其余路径照填 t1/no）：",
+        "同时判断（仅 feature 需要，其余路径 tier 照填 t1）：",
         "tier: t0=单文件微改动/补测试/改文案；t2=触达认证/加密/数据迁移/公共契约；t1=其余常规；存疑就高不就低",
         "waive: yes=需求已含验收标准/复现命令等完整证据无需澄清；no=仍需澄清",
         "title: 不超过12字的动宾短语标题（如「抽取通用开发框架」），概括需求目标，禁止照抄原话",
@@ -141,7 +154,12 @@ export async function routeRequest(
   if (path) return { path, reason: "前缀指定", by: "prefix", tier: "t1", waive: false, title: polishTitle(text), text }; // 前缀是明确意志：tier 不猜，标题本地修饰
   let r: RouteResult;
   try {
-    r = await classify(text, { lastRun: opts.lastRun }, { model: opts.routerModel }); // T38/F8：models.router 小快模型降路由延迟与成本
+    const m = await classify(text, { lastRun: opts.lastRun }, { model: opts.routerModel }); // T38/F8：models.router 小快模型降路由延迟与成本
+    // 混合判定（实测模型对 waive 不稳定：同一「复现步骤/验收」请求 5 种配置 2 否 3 是；启发式关键词稳定）：
+    //  · waive：验收标准/复现命令等关键词是确定性证据，模型不得否决（OR）
+    //  · tier：只升不降（maxTier）——启发式的 认证/加密/迁移 关键词做下限
+    const h = heuristicRoute(text);
+    r = { ...m, waive: m.waive || h.waive, tier: maxTier(m.tier, h.tier) };
   } catch {
     r = heuristicRoute(text);
     if (opts.lastRun && FOLLOWUP_KW.test(text)) r = { ...r, followUp: true }; // 兜底：有上轮 + 指代词命中才承接

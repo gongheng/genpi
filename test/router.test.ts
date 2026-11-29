@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, polishTitle, routeRequest } from "../src/router";
+import { chatToolPolicy, heuristicRoute, isQuestionShaped, maxTier, parsePrefix, polishTitle, routeRequest } from "../src/router";
 
 describe("router", () => {
   it("① 启发式：research 优先于 bugfix（'调研修复方案'→research）", () => {
@@ -156,5 +156,39 @@ describe("router", () => {
     for (const t of ["bash", "edit", "write"]) expect(policy).not.toContain(t); // 护柱：无任何写/执行能力
     policy.push("injected");
     expect(chatToolPolicy()).not.toContain("injected"); // 新数组：外部修改不污染后续调用
+  });
+
+  it("⑲ 混合判定 waive（实测模型对「复现步骤/验收」不稳定）：模型 no + 启发式 yes → yes（确定性证据不被模型否决）；模型 yes 照旧；兜底分支不变", async () => {
+    const no = async () => ({ path: "bugfix" as const, tier: "t1" as const, waive: false, title: "t", reason: "r", by: "model" as const });
+    const yes = async () => ({ path: "bugfix" as const, tier: "t1" as const, waive: true, title: "t", reason: "r", by: "model" as const });
+    expect((await routeRequest("用户登录偶发报错，复现步骤：连登 10 次；验收：npm test 通过", no)).waive).toBe(true);
+    expect((await routeRequest("修一下登录", yes)).waive).toBe(true);
+    expect((await routeRequest("修一下登录", no)).waive).toBe(false); // 双方都无证据：默认不豁免（契约 21）
+  });
+
+  it("⑳ 混合判定 tier 只升不降（契约 20 存疑就高）：模型 t1 + 启发式 t2 → t2；模型 t0 + 启发式 t1 → t1；模型 t2 不被降；前缀分支不猜 tier 的行为不变", async () => {
+    expect(maxTier("t1", "t2")).toBe("t2");
+    expect(maxTier("t0", "t1")).toBe("t1");
+    expect(maxTier("t2", "t0")).toBe("t2");
+    const as = (tier: "t0" | "t1" | "t2") => async () => ({ path: "feature" as const, tier, waive: false, title: "t", reason: "r", by: "model" as const });
+    expect((await routeRequest("给登录接口加 JWT 鉴权", as("t1"))).tier).toBe("t2"); // 启发式 T2_KW 命中 鉴权
+    expect((await routeRequest("加个搜索功能", as("t0"))).tier).toBe("t1"); // 模型低估→抬到 t1 全链（T0 短链不被单方低估放宽）
+    expect((await routeRequest("加个搜索功能", as("t2"))).tier).toBe("t2"); // 模型高估不被降
+    expect((await routeRequest("1 给登录接口加 JWT 鉴权")).tier).toBe("t1"); // 前缀是明确意志：tier 不猜（既有行为）
+  });
+
+  it("㉑ T0_KW 补测：『补一个/两份 测试|用例』命中 t0（旧正则漏判「补一个测试」→ t1）；「补个」回归", () => {
+    expect(heuristicRoute("补一个测试").tier).toBe("t0");
+    expect(heuristicRoute("补两个用例").tier).toBe("t0");
+    expect(heuristicRoute("补测试").tier).toBe("t0");
+    expect(heuristicRoute("补个测试盖住登录分支").tier).toBe("t0");
+    expect(heuristicRoute("加一个搜索功能").tier).toBe("t1"); // 无关键词仍 t1
+  });
+
+  it("㉒ CHAT_KW 英文致谢（实测「thanks a lot」被判 feature）：整句匹配放行；含工作意图不误伤", () => {
+    expect(heuristicRoute("thanks a lot").path).toBe("chat");
+    expect(heuristicRoute("Thank you!").path).toBe("chat");
+    expect(heuristicRoute("Thanks").path).toBe("chat");
+    expect(heuristicRoute("thanks, 帮我加个日志").path).toBe("feature"); // 非整句：不误伤
   });
 });
