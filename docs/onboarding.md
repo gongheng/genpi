@@ -88,7 +88,7 @@
 | `src/types.ts` | 97 | **单一类型源**：StateId/StepSpec（artifactRoots/verifyCommands）/StepResult（usage）/EngineEvent/RunRecord/Tier | — |
 | `src/engine/paths.ts` | 66 | 四路径状态与门禁**纯数据表** + tier 链变体（chainFor） | 3/5/20/22 |
 | `src/engine/ledger.ts` | 116 | 台账：runId 生成（title slug）/run.json 读写/phase-history append（含 usage）/会话滚动摘要 | 2/12/24 |
-| `src/engine/loop-engine.ts` | 487 | ★核心深模块：drive 循环/GATE 死等/budget（连续语义）/steering/中断/tier 链路由与豁免/pinned 验收注入/worktree 依赖引导/用量落账 | 3/6/13/15/19/20/21/23/24 |
+| `src/engine/loop-engine.ts` | 487 | ★核心深模块：drive 循环/GATE 死等/budget（连续语义）/steering/中断/tier 链路由与豁免/pinned 验收注入/worktree 依赖引导/用量落账/PLAN 产物校验与 IMPLEMENT 入口三态 | 3/6/13/15/19/20/21/23/24/25 |
 | `src/engine/tasks.ts` | 45 | tasks.md 未勾选任务解析/回写勾选/验收命令提取（pinned 源） | — |
 | `src/engine/worktree.ts` | 162 | ensureWorktree（created 标志+setup 引导）/mrPreview(提交完整性)/pushAndMr(降级)/planCleanup+executeCleanup | 5/8/14 |
 | `src/agent/step-runner.ts` | 373 | **pi SDK 唯一适配点**：StepSpec→AgentSession→事件流；证据交叉校验+恒真式审计+产物存在性+用量聚合 | 4/4a/16/17/24a |
@@ -158,8 +158,9 @@ while (rec.status === "active") {
 }
 ```
 
-四个易错细节（都有回归测试）：
+五个易错细节（都有回归测试）：
 
+- **零可解析任务 ≠ 全部勾完**（契约 25，台账 1107 复盘）：PLAN 产物无 `- [ ]` 行（模型写成「## 任务 N」标题式）曾被当作「全部勾完」，IMPLEMENT 3ms 零工作 ok:true 放行、靠 REVIEW 兜底；现 PLAN 完成即机器校验（fail 携原因注入重试指令），IMPLEMENT 入口三态判定，皆无 checkbox 行则先跑一步只重写清单再逐任务（engine.test ㊶㊷㊸）。
 - **IMPLEMENT 是逐任务循环**：`#runWorkState` 用 `parseUnchecked()` 解析 tasks.md，**每个任务一次 StepRunner 调用**，完成一个 `tick()` 勾选一个并记 `task_done`（同时重置该态 budget——v1.10 连续失败语义；交错失败不误杀）；失败即返回由 drive 统一扣预算（engine.test ⑥⑦㉕）。
 - **VERIFY 是 pinned 驱动**（v1.10）：tasks.md 验收行（extractAcceptanceCommands，含已勾选任务——验证是全量回归）升格为固定验收命令注入 spec.verifyCommands；含恒真式/平凡命令的验收命令在引擎侧剔除，落史（verify_pin_dropped）并以 run_warning 上屏（验收被削弱需用户可见）。
 - **中断标志生命周期绑定 drive 循环**（v1.8，1607 回归）：`driving` 记录当前循环的 runId，`abort()` 仅在有活跃循环时置 `pendingAbort`；drive 启动清零、finally 复位——否则搁置旧 run 的残留标志会毒死下一个 run 的第一步（engine.test ⑮⑯）。
@@ -257,7 +258,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 
 ---
 
-## 8. 行为契约速查（以源码「契约 N」注释为准，24+1 条）
+## 8. 行为契约速查（以源码「契约 N」注释为准，25+1 条）
 
 | # | 一句话 | 实现锚点 |
 | --- | --- | --- |
@@ -287,6 +288,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 23 | VERIFY 失败转 DEBUG 诊断→回修复态携诊断→再验证；VERIFY budget 封顶循环 | engine ㉒ + paths.debugTo |
 | 24 | 上下文连续性：滚动摘要注入 + followUp 承接（前轮需求/产物注入，research 续写不重写）；resume 从台账重建承接（v1.10） | router ⑭ + engine ㉓㉔ |
 | 24a | 用量记账：每步 token 用量入事件与台账，步末摘要与 /genpi log 可见（v1.10） | step-runner message_end 聚合 + fmtUsage |
+| 25 | PLAN 产物机器校验：tasks.md 含 `- [ ]` 行才放行（缺则 fail 携原因注入重试）；IMPLEMENT 入口三态——零可解析 ≠ 全部勾完，皆无 checkbox 行先重写再逐任务（有界） | engine #runPlan/#repairTasksFormat + tasks.hasCheckboxTasks |
 
 ---
 
