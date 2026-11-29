@@ -160,6 +160,7 @@ while (rec.status === "active") {
 
 五个易错细节（都有回归测试）：
 
+- **产物节校验**（契约 27，v2.4）：design.md / conclusion.md / prd.md 的节骨架此前只存在于方法论资源与指令面（提示词约定），模型写成一坨长文也能放行；现产物状态完成后机器校验必需节（`artifacts.missingSections`），缺节即 fail 携精确原因注入重试（`#runArtifactState`，与契约 25 同机制）。匹配是**正向白名单**而非子串（自审探针驱动）：只认 H2~H6、代码围栏外；标题规范化（去粗体/反引号标记、去含全角的编号）后，短名（方案/契约/范围…）须严格相等，全称允许后接分隔符尾注（「技术方案（含数据流）」）；子串匹配会让「方案对比」「背景调查」「引用格式说明」与围栏内 `# 回滚预案` 蒙混过关。T2 design 另需回滚预案节（契约 20 从指令面下沉为校验）；文件不存在不判（产物非空归 step-runner）。
 - **零可解析任务 ≠ 全部勾完**（契约 25，台账 1107 复盘）：PLAN 产物无 `- [ ]` 行（模型写成「## 任务 N」标题式）曾被当作「全部勾完」，IMPLEMENT 3ms 零工作 ok:true 放行、靠 REVIEW 兜底；现 PLAN 完成即机器校验（fail 携原因注入重试指令），IMPLEMENT 入口三态判定，皆无 checkbox 行则先跑一步只重写清单再逐任务（engine.test ㊶㊷㊸）。
 - **IMPLEMENT 是逐任务循环**：`#runWorkState` 用 `parseUnchecked()` 解析 tasks.md，**每个任务一次 StepRunner 调用**，完成一个 `tick()` 勾选一个并记 `task_done`（同时重置该态 budget——v1.10 连续失败语义；交错失败不误杀）；失败即返回由 drive 统一扣预算（engine.test ⑥⑦㉕）。
 - **VERIFY 是 pinned 驱动**（v1.10）：tasks.md 验收行（extractAcceptanceCommands，含已勾选任务——验证是全量回归）升格为固定验收命令注入 spec.verifyCommands；含恒真式/平凡命令的验收命令在引擎侧剔除，落史（verify_pin_dropped）并以 run_warning 上屏（验收被削弱需用户可见）。
@@ -290,6 +291,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 24 | 上下文连续性：滚动摘要注入 + followUp 承接（前轮需求/产物注入，research 续写不重写）；resume 从台账重建承接（v1.10） | router ⑭ + engine ㉓㉔ |
 | 24a | 用量记账：每步 token 用量入事件与台账，步末摘要与 /genpi log 可见（v1.10） | step-runner message_end 聚合 + fmtUsage |
 | 25 | PLAN 产物机器校验：tasks.md 含 `- [ ]` 行才放行（缺则 fail 携原因注入重试）；IMPLEMENT 入口三态——零可解析 ≠ 全部勾完，皆无 checkbox 行先重写再逐任务（有界） | engine #runPlan/#repairTasksFormat + tasks.hasCheckboxTasks |
+| 27 | 产物节校验（v2.4）：design.md（动机与范围/技术方案/行为契约，T2 加回滚预案）、conclusion.md（结论/依据/引用清单）、prd.md（五节）必需节为 `##`~`######` 标题，缺任一不放行——fail 携精确原因注入重试 + run_warning；节名**正向白名单**（短名严格相等、全称容尾注；子串/粗体行/H1/围栏内 `# 注释` 不算）；文件不存在不判（产物非空归 step-runner）；按 tier 分级（T0 短链不经 DESIGN） | engine #runArtifactState + artifacts.missingSections/sectionHeadings；artifacts.test ①-⑨ |
 | 26 | 路由偏置（v2.3）：问答存疑选 chat（只读直答，答不了自动升级）；系统性调研/选型/仓外答案需联网/明确交付动词进工作路径；分类会话精简装配（无工具/低推理）；waive/tier 与启发式合并（OR / 只升不降） | router.ts buildRouterPrompt / routeRequest；router.test ㉓ + router.live 门 |
 
 ---
