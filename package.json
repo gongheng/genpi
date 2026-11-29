@@ -38,8 +38,8 @@
     "prepublishOnly": "npm run check:resources && npm test && npm run build && node scripts/smoke-e2e.mjs --if-creds"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "^1.6.0",
-    "@earendil-works/pi-tui": "1.6.0"
+    "@earendil-works/pi-coding-agent": "^1.7.0",
+    "@earendil-works/pi-tui": "1.7.0"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
