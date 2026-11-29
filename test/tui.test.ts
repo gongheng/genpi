@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeAction, isEscapeInput, parseGateCommand, routeUserInput, splitRoutingBuffer, toolPolicyForRoute, type InputPhase } from "../src/tui/app";
+import { escapeAction, isEscapeInput, parseGateCommand, routeUserInput, splitRoutingBuffer, toolPolicyAtRoute, type InputPhase } from "../src/tui/app";
 
 describe("门禁命令解析（聊天内 a/c/r）", () => {
   it("① a/批准/通过/approve → 批准", () => {
@@ -78,8 +78,13 @@ describe("输入分流（聊天单输入框的调度核心）", () => {
     expect(splitRoutingBuffer([])).toEqual({ plain: [], reroute: undefined, requeue: [] });
   });
   it("⑩ TUI 会话工具策略决策（自审六遍）：chat→只读，四条工作路径→恢复；决策只能在路由结果后做（预先恢复会洗白排队 followUp 的只读护栏）", () => {
-    expect(toolPolicyForRoute({ path: "chat" })).toBe("readonly");
-    for (const p of ["feature", "bugfix", "research", "prd"]) expect(toolPolicyForRoute({ path: p })).toBe("restore");
+    expect(toolPolicyAtRoute("post-route", { path: "chat" })).toBe("readonly");
+    for (const p of ["feature", "bugfix", "research", "prd"]) expect(toolPolicyAtRoute("post-route", { path: p })).toBe("restore");
+    // 自审八遍反向验证：原 ⑩ 只钉决策表，调用位置回退（restore 挪回路由前）抓不到——现把位置编码进签名：
+    // pre-route 阶段即使误传 route 也必须 no-op（这是六遍修复的真正不变量）
+    expect(toolPolicyAtRoute("pre-route", { path: "feature" })).toBe("noop");
+    expect(toolPolicyAtRoute("pre-route", { path: "chat" })).toBe("noop");
+    expect(toolPolicyAtRoute("post-route")).toBe("noop"); // 无路由结果（不该发生）也不切
   });
 });
 

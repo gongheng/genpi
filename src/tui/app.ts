@@ -97,10 +97,12 @@ export function routeUserInput(
   return { target: "start" };
 }
 
-/** TUI 会话工具策略决策（交互v3 ⑥，纯函数可测）：由路由结果决定切只读还是恢复全集。
- *  ⚠ 只能在路由结果出来后调用（不能在路由前「预先恢复」）：工作 run/模型路由都在自建会话里跑，不依赖 TUI 会话
- *  工具集；预先恢复会打开窗口——直答→追问排队(followUp)→非问句→恢复全集→追问被消费时已是全集，只读护栏被洗白（自审六遍）。 */
-export function toolPolicyForRoute(route: { path: string }): "readonly" | "restore" {
+/** TUI 会话工具策略决策（交互v3 ⑥，纯函数可测）：把「何时切」编码进签名——stage 决定能否切，route 决定切什么。
+ *  pre-route 阶段恒 no-op：工作 run/模型路由都在自建会话里跑，不依赖 TUI 会话工具集；路由前「预先恢复」会打开窗口——
+ *  直答→追问排队(followUp)→非问句→恢复全集→追问被消费时已是全集，只读护栏被洗白（自审六遍修，八遍补反向验证：
+ *  原 ⑩ 只钉决策表，调用位置回退抓不到——现把位置变成契约，pre-route 传 route 也必须 no-op）。 */
+export function toolPolicyAtRoute(stage: "pre-route" | "post-route", route?: { path: string }): "readonly" | "restore" | "noop" {
+  if (stage === "pre-route" || !route) return "noop"; // 路由结果出来前不切（即使误传 route）
   return route.path === "chat" ? "readonly" : "restore";
 }
 
@@ -413,7 +415,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       if (route.path === "chat") {
         status(undefined);
         phase = "idle";
-        if (toolPolicyForRoute(route) === "readonly") enterChatTools(); // 交互v3 ⑥：只读 chat——防工作意图误入直答被无门禁做掉（升级口 start_run 随行激活）
+        if (toolPolicyAtRoute("post-route", route) === "readonly") enterChatTools(); // 交互v3 ⑥：只读 chat——防工作意图误入直答被无门禁做掉（升级口 start_run 随行激活）
         // T27：闲聊放行——pi 原生会话直接回答，不建 run 不落产物；原生渲染已含用户输入。
         // T37：原路径靠 handler 返回 continue 交给 pi，现在 handler 已同步返回，改程序化发送
         // 升级自检补丁：①streaming 期提交（连续闲聊第二条）prompt() 会 throw "Agent is already
@@ -440,7 +442,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       //  · 工作 run 与模型路由都在各自自建会话里跑，不依赖 TUI 会话工具集；恢复全集唯一的真实需要是「工作路径判定后，
       //    用户下一次普通输入」
       //  · 路由前恢复会打开窗口：直答→追问排队(followUp)→非问句→恢复全集→追问被消费时已是全集，只读护栏被洗白
-      if (toolPolicyForRoute(route) === "restore") restoreFullTools();
+      if (toolPolicyAtRoute("post-route", route) === "restore") restoreFullTools();
       // v1.7：新需求优先——自动搁置旧活跃 run（台账保留，入口永不阻塞）；chat 不触发搁置
       const active = (await ledger.listRuns(opts.projectRoot)).find((r) => r.status === "active" || r.status === "gate");
       if (active) {
@@ -484,6 +486,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       say(`⚠ ${String(e)}`);
       currentRunId = null;
       phase = "idle";
+      restoreFullTools(); // 自审八遍：idle 的含义是「pi 原生可用」——任何回 idle 的路径都不得把会话留在只读陷阱（路由/台账报错时工具集可能仍是上一轮直答的只读）
       status(undefined);
     }
   }
