@@ -92,7 +92,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 隔离分支上实施，主工作树零
 npm test            # 138 用例（引擎/路由/风险分级/证据强制+恒真式审计 v2/真实 SDK 事件形状与边界金丝雀/原子单活跃/台账原子写/清理防丢/上下文连续性/TUI 纯函数/E2E/扩展透传等）
 npm run smoke:e2e   # 真模型 E2E 冒烟（发布前必跑）：T0 全循环+证据交叉校验+abort 语义，1-3 分钟
 npm run test:router:live   # 真模型路由判定门（发布前必跑，prepublishOnly 自动跑）：21 条偏置/边界/延迟/解析失败，~25 秒
-npm run build       # tsup → dist/（源码改动后必须重建——genpi 命令运行 dist，未重建会静默跑旧代码；bin 自带过期警告）
+npm run build       # tsup → dist/（源码改动后必须重建——genpi 命令运行 dist，未重建会静默跑旧代码；bin 自带过期警告；--clean 自动清旧哈希 chunk，不残留孤儿文件）
 npm run check:resources   # 方法论资源无项目耦合残留
 ```
 
