@@ -2,7 +2,8 @@
 // 此前只写不删、run.sessionIds 也从未写入——成本付了、审计索引没有、磁盘只增不减。本模块补齐回收面：
 //   ① 终态 run 索引到的会话文件（sessionIds 落账后可精确定位）
 //   ② 孤儿目录：cwd 编码对应的原目录已不存在（测试残留 / 已删 worktree）
-// 非终态（active/gate/stopped）run 的会话、活跃 cwd 的目录一律不动——台账永久保留，转录同策略（干跑列示，--force 执行）。
+// 终态 = done/rejected/stopped（与 engine 一致；stopped 可 resume，但其 worktree 已不存在时转录也无续跑价值）。
+// active/gate run 的 worktree 目录进保护集任何模式不动；活跃 cwd 目录、未被任何 run 索引的文件一律不动（干跑列示，--force 执行）。
 import { existsSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -30,7 +31,7 @@ export function decodeCwd(dirName: string): string | null {
 
 /** 干跑计划（纯函数，fs 注入可测）：
  *  - 终态 run 的 sessionIds → 对应 cwd 目录下的 <ts>_<sessionId>.jsonl（只删精确匹配）
- *  - 孤儿目录：sessionsRoot 下 decode 后的原 cwd 不存在
+ *  - 孤儿目录：正向白名单（encodeCwd(已知 cwd)）且该 cwd 已不存在；--orphans 才按解码列示白名单外目录
  *  注意：run 的会话 cwd 可能是 worktree 路径（已删）——该目录按孤儿规则整体入列，sessionIds 文件无需单列。
  *  listDir 契约：返回目录下全部条目名（不过滤）——根下用 /^--.*--$/ 识别编码目录，子目录下用 .jsonl 识别转录文件 */
 export function planSessionCleanup(
@@ -96,7 +97,7 @@ export function executeSessionCleanup(plan: SessionCleanupEntry[]): { path: stri
     try {
       if (e.kind === "dir") {
         rmSync(e.path, { recursive: true, force: true });
-        results.push({ path: e.path, ok: true, note: "孤儿目录已删" });
+        results.push({ path: e.path, ok: true, note: e.reason.startsWith("未知来源") ? "未知来源目录已删" : "孤儿目录已删" }); // 与干跑语义一致
       } else {
         if (!existsSync(e.path)) {
           results.push({ path: e.path, ok: true, note: "已不存在（可能随孤儿目录一并删除）" });
@@ -109,7 +110,6 @@ export function executeSessionCleanup(plan: SessionCleanupEntry[]): { path: stri
       results.push({ path: e.path, ok: false, note: `删除失败：${String(err).slice(0, 80)}` });
     }
   }
-  // 空目录回收（① 删光文件后目录可能为空——不属孤儿但无内容，一并清）
   return results;
 }
 

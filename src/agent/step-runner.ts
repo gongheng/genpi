@@ -239,8 +239,6 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
         const usage = usageIn + usageOut > 0 ? { input: usageIn, output: usageOut } : undefined;
         // T38/A2：自报产物存在性机器校验（两阶段 done 产物侧）——缺失即 fail，不进门禁
         const artCheck = checkArtifacts(parsed.artifacts, spec.artifactRoots ?? [spec.workingDir]);
-        if (!artCheck.ok) return { ...parsed, ok: false, summary: `${parsed.summary}｜⚠ ${artCheck.note}`, ...(usage ? { usage } : {}) };
-        if (!artCheck.ok) return { ...parsed, ok: false, summary: `${parsed.summary}｜⚠ ${artCheck.note}`, ...(usage ? { usage } : {}) };
         // 契约 4（v1.6）+ T38/A1：自报证据与真实执行交叉校验（含复合运算符审计与 pinned 验收覆盖）
         const real: CommandEvidence[] = [...toolCalls.values()]
           .filter((t): t is { command: string; exitCode: number; outputTail?: string } => typeof t.command === "string" && typeof t.exitCode === "number")

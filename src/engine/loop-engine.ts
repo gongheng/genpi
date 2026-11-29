@@ -69,6 +69,7 @@ export class LoopEngine {
   private setupAbort: AbortController | null = null; // 依赖引导（worktreeSetup）执行中的中断控制器（日常手感#2）
   private setupDone: Promise<boolean> | null = null; // 引导续体（含中断落账）——stop 委托给它并等待，保证单写者
   private runUsage = new Map<RunId, { input: number; output: number }>(); // 全程用量聚合（日常手感#4：run_done 携带总账）
+  private pendingSessionIds = new Map<RunId, string[]>(); // 待落账的本步会话 id（#runStep 收集，drive 层单写者落账——与 runUsage 同模式）
 
   constructor(private deps: EngineDeps) {}
 
@@ -83,6 +84,8 @@ export class LoopEngine {
       this.lastSum.delete(e.runId);
       this.parentCtx.delete(e.runId);
       this.runUsage.delete(e.runId);
+      // 注意：pendingSessionIds 不在此回收——它是「待落账」而非「运行时上下文」：run_stopped 可能早于 drive 的
+      // 最后一次写（Q&A 挂起期间 stop：事件已发、drive 仍挂在 ask 上），此处删会把本步会话 id 丢掉。由 #driveLoop finally 清理。
     }
     this.deps.emit(e);
   }
@@ -390,7 +393,8 @@ export class LoopEngine {
   }
 
   async #driveLoop(runDir: string, def: PathDef, runId: RunId): Promise<void> {
-    let rec = await this.deps.ledger.readRun(runDir);
+    try {
+      let rec = await this.deps.ledger.readRun(runDir);
     const chain = chainFor(def, rec.tier); // 契约 20：tier 决定链变体（缺省 t1 全链；旧 run 无 tier 同样回退）
     while (rec.status === "active") {
       const state = rec.currentState;
@@ -432,6 +436,19 @@ export class LoopEngine {
       // 工作态（IMPLEMENT 逐任务循环，其余单步）
       const result = await this.#runWorkState(runDir, runId, def, state, rec.request, rec.worktree, rec.tier);
       rec = await this.deps.ledger.readRun(runDir);
+      // 审计索引落账（单写者）：#runStep 暂存的会话 id 合并进刚读出的 rec——成败/中断均落（转录已持久，审计价值不依赖结果）
+      const pendingSid = this.pendingSessionIds.get(runId);
+      if (pendingSid?.length) {
+        this.pendingSessionIds.delete(runId);
+        let changed = false;
+        for (const sid of pendingSid) {
+          if (!rec.sessionIds.includes(sid)) {
+            rec.sessionIds.push(sid);
+            changed = true;
+          }
+        }
+        if (changed) await this.deps.ledger.writeRun(runDir, rec);
+      }
       if (result.aborted) {
         if (rec.status === "stopped") return; // engine.stop 已发 run_stopped，不重复
         // 用户中断（escape//genpi-stop）：不扣 budget，转 stopped 可续跑（契约 19）
@@ -479,6 +496,11 @@ export class LoopEngine {
           continue;
         }
       }
+    }
+    } finally {
+      // pendingSessionIds 生命周期到「drive 退出」而非「终态事件」：run_stopped 可能早于 drive 最后一次写
+      // （Q&A 挂起期间 stop：事件已发、drive 仍挂在 ask 上，落账在事件之后的 readRun 合并处完成）
+      this.pendingSessionIds.delete(runId);
     }
   }
 
@@ -555,13 +577,12 @@ export class LoopEngine {
         else if (e.type === "thinking") this.#emit({ type: "step_thinking", runId, delta: e.delta });
         else if (e.type === "tool") this.#emit({ type: "step_tool", runId, name: e.name, detail: e.detail });
       });
-      // 审计索引：每轮 pi 会话 id 收入 run.sessionIds（去重，成败均收——转录文件 <ts>_<sessionId>.jsonl 可据此定位；Q&A 多轮=多会话）
+      // 审计索引：每轮 pi 会话 id 暂存（去重，成败均收；Q&A 多轮=多会话）——不在此写台账（单写者原则：
+      // drive 层是 run.json 唯一写者，否则与 stop()/budget 写入交错会把 stopped 覆盖回 active）
       if (result.sessionId) {
-        const recSid = await this.deps.ledger.readRun(runDir);
-        if (!recSid.sessionIds.includes(result.sessionId)) {
-          recSid.sessionIds.push(result.sessionId);
-          await this.deps.ledger.writeRun(runDir, recSid);
-        }
+        const list = this.pendingSessionIds.get(runId) ?? [];
+        if (!list.includes(result.sessionId)) list.push(result.sessionId);
+        this.pendingSessionIds.set(runId, list);
       }
       this.#emit({ type: "step_finished", runId, state, ok: result.ok, ...(result.aborted ? { aborted: true } : { summary: result.summary, ...(result.artifacts.length > 0 ? { artifacts: result.artifacts } : {}), ...(result.usage ? { usage: result.usage } : {}) }) });
       if (!result.ok || questions.length === 0 || ++rounds >= QA_MAX_ROUNDS) return result;

@@ -906,5 +906,24 @@ describe("IMPLEMENT 逐任务循环", () => {
     const rec2 = JSON.parse(readFileSync(join(w2.projectRoot, ".genpi", "runs", rid2, "run.json"), "utf8")) as { sessionIds: string[]; status: string };
     expect(rec2.status).toBe("stopped");
     expect(rec2.sessionIds).toContain("sid-fail");
+    // 单写者原则回归保护：Q&A 挂起期间 stop（run 转 stopped）后，本步 sessionId 仍落账且不把 stopped 覆盖回 active
+    // （旧实现 #runStep 自行 read-modify-write，与 stop() 交错会把 stopped 写回 active）
+    const w3 = makeWorld(() => ({ questions: ["问一句"], result: { ...ok(), sessionId: "sid-stopped-qa" } }));
+    let release3!: (a: string) => void;
+    const gate3 = new Promise<string>((r) => (release3 = r));
+    w3.deps.ask = async (q) => {
+      w3.asked.push(q); // 保留 makeWorld 的 asked 记录（vi.waitFor 等待点）
+      return gate3;
+    };
+    const eng3 = new LoopEngine(w3.deps);
+    let rid3 = "";
+    const startP = eng3.start("research", "Q&A 中断索引", (id) => (rid3 = id)).then(() => "resolved");
+    await vi.waitFor(() => expect(w3.asked).toEqual(["问一句"])); // 等 ask 挂起（写法对齐 ㉞ mkQAWorld，确定性）
+    await eng3.stop(rid3); // 用户 /genpi-stop：run 置 stopped，drive 仍挂在 ask 上
+    release3("（用户已废弃 run，请停止当前步骤）");
+    await startP;
+    const rec3 = JSON.parse(readFileSync(join(w3.projectRoot, ".genpi", "runs", rid3, "run.json"), "utf8")) as { sessionIds: string[]; status: string };
+    expect(rec3.sessionIds).toContain("sid-stopped-qa"); // 中断步也落账
+    expect(rec3.status).toBe("stopped"); // 且 stopped 未被 sessionIds 写入覆盖回 active
   });
 });
