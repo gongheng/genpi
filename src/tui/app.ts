@@ -12,7 +12,7 @@ import type { EngineEvent, GateDecision, PathId, StepRunner } from "../types";
 import { applyDataRoot } from "../config";
 import { bootstrap } from "../engine/bootstrap";
 import { fmtUsage } from "../engine/loop-engine";
-import { heuristicRoute, routeRequest } from "../router";
+import { heuristicRoute, parsePrefix, routeRequest } from "../router";
 import { applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome } from "./screens";
 
 export const VERSION = pkg.version; // 单源：package.json（消 dual-maintenance 漂移）
@@ -328,7 +328,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     try {
       // T36：回显先行——路由要等模型（数秒），先让用户看到自己的输入，不再「被吞一会儿才出现」；
       // 整句闲聊（启发式即时命中）暂缓回显，防止与 pi 原生渲染重复
-      const likelyChat = heuristicRoute(request).path === "chat";
+      const likelyChat = parsePrefix(request).path === "chat" || heuristicRoute(request).path === "chat"; // 0 前缀直答同样不预回显（防 T32 双渲染）
       if (!likelyChat) apiRef?.appendEntry("genpi/user", { text: `› ${request}` });
       const route = await routeRequest(request, undefined, { allowCodePaths: opts.hasGit !== false, lastRun: lastDone ?? undefined, routerModel: config.models.router }); // T38/F8：models.router 小快模型降路由延迟与成本
       if (route.path === "chat") {
