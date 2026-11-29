@@ -97,6 +97,13 @@ export function routeUserInput(
   return { target: "start" };
 }
 
+/** TUI 会话工具策略决策（交互v3 ⑥，纯函数可测）：由路由结果决定切只读还是恢复全集。
+ *  ⚠ 只能在路由结果出来后调用（不能在路由前「预先恢复」）：工作 run/模型路由都在自建会话里跑，不依赖 TUI 会话
+ *  工具集；预先恢复会打开窗口——直答→追问排队(followUp)→非问句→恢复全集→追问被消费时已是全集，只读护栏被洗白（自审六遍）。 */
+export function toolPolicyForRoute(route: { path: string }): "readonly" | "restore" {
+  return route.path === "chat" ? "readonly" : "restore";
+}
+
 /** routing 期缓冲分流（自审五遍，纯函数可测）：带前缀的输入（0/1-4）是用户明确意志，不得随当前路由结果走——
  *  否则等待期输的「1 加个日志」会被当成聊天内容送进只读 pi 会话（v3⑥ 后更加做不了）。T36 加 routing-queue 时
  *  只有工作路径，「一律 steering」是对的；T27 chat 分支与 v3⑥ 只读后缓冲消费没跟着路径分化。
@@ -397,7 +404,6 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       // 整句闲聊（启发式即时命中）暂缓回显，防止与 pi 原生渲染重复
       const likelyChat = parsePrefix(request).path === "chat" || heuristicRoute(request).path === "chat"; // 0 前缀直答同样不预回显（防 T32 双渲染）
       if (!likelyChat) apiRef?.appendEntry("genpi/user", { text: `› ${request}` });
-      restoreFullTools(); // 交互v3 ⑥：路由前先回全集（上一轮若为只读直答，本轮模型路由/工作 run 需全套工具）
       const t0 = Date.now();
       const route = await routeRequest(request, undefined, { allowCodePaths: opts.hasGit !== false, lastRun: lastDone ?? undefined, routerModel: config.models.router }); // T38/F8：models.router 小快模型降路由延迟与成本
       // 交互v2#1：路由决策全量入史（含 chat——不建 run 也有审计；B 方案校准数据源）。写失败绝不阻塞路由
@@ -407,7 +413,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       if (route.path === "chat") {
         status(undefined);
         phase = "idle";
-        enterChatTools(); // 交互v3 ⑥：只读 chat——防工作意图误入直答被无门禁做掉（升级口 start_run 随行激活）
+        if (toolPolicyForRoute(route) === "readonly") enterChatTools(); // 交互v3 ⑥：只读 chat——防工作意图误入直答被无门禁做掉（升级口 start_run 随行激活）
         // T27：闲聊放行——pi 原生会话直接回答，不建 run 不落产物；原生渲染已含用户输入。
         // T37：原路径靠 handler 返回 continue 交给 pi，现在 handler 已同步返回，改程序化发送
         // 升级自检补丁：①streaming 期提交（连续闲聊第二条）prompt() 会 throw "Agent is already
@@ -430,6 +436,11 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         return;
       }
       if (likelyChat) apiRef?.appendEntry("genpi/user", { text: `› ${request}` }); // 模型判为工作但启发式判闲聊：补回显
+      // 交互v3 ⑥：工作路径确认后才恢复全集（自审六遍修正——原先在路由前恢复是错的）：
+      //  · 工作 run 与模型路由都在各自自建会话里跑，不依赖 TUI 会话工具集；恢复全集唯一的真实需要是「工作路径判定后，
+      //    用户下一次普通输入」
+      //  · 路由前恢复会打开窗口：直答→追问排队(followUp)→非问句→恢复全集→追问被消费时已是全集，只读护栏被洗白
+      if (toolPolicyForRoute(route) === "restore") restoreFullTools();
       // v1.7：新需求优先——自动搁置旧活跃 run（台账保留，入口永不阻塞）；chat 不触发搁置
       const active = (await ledger.listRuns(opts.projectRoot)).find((r) => r.status === "active" || r.status === "gate");
       if (active) {

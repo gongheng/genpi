@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeAction, isEscapeInput, parseGateCommand, routeUserInput, splitRoutingBuffer, type InputPhase } from "../src/tui/app";
+import { escapeAction, isEscapeInput, parseGateCommand, routeUserInput, splitRoutingBuffer, toolPolicyForRoute, type InputPhase } from "../src/tui/app";
 
 describe("门禁命令解析（聊天内 a/c/r）", () => {
   it("① a/批准/通过/approve → 批准", () => {
@@ -76,6 +76,10 @@ describe("输入分流（聊天单输入框的调度核心）", () => {
     expect(splitRoutingBuffer(["0 看看这是啥", "那它被谁调用"])).toEqual({ plain: [], reroute: "0 看看这是啥", requeue: ["那它被谁调用"] });
     // 空缓冲
     expect(splitRoutingBuffer([])).toEqual({ plain: [], reroute: undefined, requeue: [] });
+  });
+  it("⑩ TUI 会话工具策略决策（自审六遍）：chat→只读，四条工作路径→恢复；决策只能在路由结果后做（预先恢复会洗白排队 followUp 的只读护栏）", () => {
+    expect(toolPolicyForRoute({ path: "chat" })).toBe("readonly");
+    for (const p of ["feature", "bugfix", "research", "prd"]) expect(toolPolicyForRoute({ path: p })).toBe("restore");
   });
 });
 
