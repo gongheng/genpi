@@ -93,7 +93,7 @@
 | `src/engine/worktree.ts` | 162 | ensureWorktree（created 标志+setup 引导）/mrPreview(提交完整性)/pushAndMr(降级)/planCleanup+executeCleanup | 5/8/14 |
 | `src/agent/step-runner.ts` | 373 | **pi SDK 唯一适配点**：StepSpec→AgentSession→事件流；证据交叉校验+恒真式审计+产物存在性+用量聚合 | 4/4a/16/17/24a |
 | `src/resources/` | 11 md | 方法论按状态注入 + preamble 常驻；缺失降级不崩溃 | 10 |
-| `src/router.ts` | 131 | 五出口路由（chat 放行）+followUp 承接；附带 tier/豁免/标题生成；routerModel 小快模型穿插 | 20/21/24 |
+| `src/router.ts` | 131 | 五出口路由（chat 放行）+followUp 承接；附带 tier/豁免/标题生成；routerModel 小快模型穿插；分类会话精简装配（无工具/低推理）+ waive/tier 混合判定 + 问答优先偏置（buildRouterPrompt 导出供测试钉住） | 20/21/24/26 |
 | `src/config.ts` | 79 | `PI_CODING_AGENT_DIR=~/.genpi` + 三级配置合并（含 worktreeSetup/models.router）+ 凭证检测 | 9 |
 | `src/engine/bootstrap.ts` | 69 | 组合根：把 runner/ledger/resources/git/config 装配成 engine | — |
 | `src/tui/app.ts` | 546 | pi InteractiveMode 编排扩展：input 接管分流（同步返回不吊主循环）/进度桥/footer/session_start 幂等 | 15/18 |
@@ -252,13 +252,14 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | `e2e-headless.test.ts`（3） | 垂直切片：feature 全循环四件产物/push 降级/单活跃 | fake runner+玩具仓 |
 | `tui.test.ts` + `screens.test.ts`（22） | 纯函数：routeUserInput 分流（含 routing-queue 入队）/parseGateCommand/isEscapeInput（legacy+Kitty 协议）/escapeAction（run 相位全程可中断）/渲染（含用量展示） | 无 mock（纯函数） |
 | `sdk-canary.test.ts`（4） | **SDK 金丝雀（无模型）**：默认工具集含 bash（证据链前提）/codemode 增量激活/AgentSession 形状/模型解析回落——升级 pi 后红灯即行为变更 | 真实 SDK（无凭证） |
+| `router.live.test.ts`（1，`GENPI_LIVE=1` 且有凭证才跑） | **真模型路由门**：21 条（含台账 1623 仓外边界、5 条反向用例）走 `routeRequest` 生产路径与真实配置的 `models.router`；阈值 严格用例 ≥85%、avg <2500ms、by=model 全数——改提示词/换 router 模型/升级 SDK 必跑（prepublishOnly 自动） | 真实模型 |
 | `router/config/ext-manager/extensions/resources`（35） | 四分类路由/tier 启发式/豁免判定/标题生成/routerModel 穿插/三级配置（worktreeSetup、models.router）/扩展管理/装载/资源 | 各自 seam |
 
 测试哲学：**引擎 headless 可测是架构特性**——LoopEngine 不依赖 TUI，事件面（EngineEvent）即测试面；这也是"将来服务化的免费接缝"。
 
 ---
 
-## 8. 行为契约速查（以源码「契约 N」注释为准，25+1 条）
+## 8. 行为契约速查（以源码「契约 N」注释为准，26+1 条）
 
 | # | 一句话 | 实现锚点 |
 | --- | --- | --- |
@@ -289,6 +290,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 24 | 上下文连续性：滚动摘要注入 + followUp 承接（前轮需求/产物注入，research 续写不重写）；resume 从台账重建承接（v1.10） | router ⑭ + engine ㉓㉔ |
 | 24a | 用量记账：每步 token 用量入事件与台账，步末摘要与 /genpi log 可见（v1.10） | step-runner message_end 聚合 + fmtUsage |
 | 25 | PLAN 产物机器校验：tasks.md 含 `- [ ]` 行才放行（缺则 fail 携原因注入重试）；IMPLEMENT 入口三态——零可解析 ≠ 全部勾完，皆无 checkbox 行先重写再逐任务（有界） | engine #runPlan/#repairTasksFormat + tasks.hasCheckboxTasks |
+| 26 | 路由偏置（v2.3）：问答存疑选 chat（只读直答，答不了自动升级）；系统性调研/选型/仓外答案需联网/明确交付动词进工作路径；分类会话精简装配（无工具/低推理）；waive/tier 与启发式合并（OR / 只升不降） | router.ts buildRouterPrompt / routeRequest；router.test ㉓ + router.live 门 |
 
 ---
 
