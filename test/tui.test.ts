@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeAction, isEscapeInput, parseGateCommand, routeUserInput, type InputPhase } from "../src/tui/app";
+import { escapeAction, isEscapeInput, parseGateCommand, routeUserInput, splitRoutingBuffer, type InputPhase } from "../src/tui/app";
 
 describe("门禁命令解析（聊天内 a/c/r）", () => {
   it("① a/批准/通过/approve → 批准", () => {
@@ -62,6 +62,20 @@ describe("输入分流（聊天单输入框的调度核心）", () => {
     expect(routeUserInput("idle", null, "加个日志", false, true).target).toBe("start"); // 非问句（含交付动词）：粘性退出
     expect(routeUserInput("idle", null, "1 加个日志", false, true).target).toBe("start"); // 前缀优先（明确意志不受粘性影响）
     expect(routeUserInput("idle", null, "继续", true, true).target).toBe("resume"); // 续跑判定先于粘性
+  });
+  it("⑨ routing 期缓冲分流（自审五遍）：带前缀项不随当前路由走——首条前缀重新路由，之后项入队，之前项按原语义；无前缀全原语义", () => {
+    // 无前缀：全部按当前路径原语义（T36 既有行为不变）
+    expect(splitRoutingBuffer(["等等", "补充：要支持手机端"])).toEqual({ plain: ["等等", "补充：要支持手机端"], reroute: undefined, requeue: [] });
+    // 首条前缀在中间：之前项 plain，它 reroute，之后项（含另一前缀）requeue
+    expect(splitRoutingBuffer(["等等", "1 加个日志", "再想想", "2 修个 bug"])).toEqual({
+      plain: ["等等"],
+      reroute: "1 加个日志",
+      requeue: ["再想想", "2 修个 bug"], // 不让第二条前缀并发 beginRun（「新需求优先」会互相捆置只留最后一条）
+    });
+    // 首条就是前缀：全部入队跟随它（不吞字）
+    expect(splitRoutingBuffer(["0 看看这是啥", "那它被谁调用"])).toEqual({ plain: [], reroute: "0 看看这是啥", requeue: ["那它被谁调用"] });
+    // 空缓冲
+    expect(splitRoutingBuffer([])).toEqual({ plain: [], reroute: undefined, requeue: [] });
   });
 });
 

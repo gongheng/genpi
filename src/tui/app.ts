@@ -97,6 +97,22 @@ export function routeUserInput(
   return { target: "start" };
 }
 
+/** routing 期缓冲分流（自审五遍，纯函数可测）：带前缀的输入（0/1-4）是用户明确意志，不得随当前路由结果走——
+ *  否则等待期输的「1 加个日志」会被当成聊天内容送进只读 pi 会话（v3⑥ 后更加做不了）。T36 加 routing-queue 时
+ *  只有工作路径，「一律 steering」是对的；T27 chat 分支与 v3⑥ 只读后缓冲消费没跟着路径分化。
+ *  规则：首条带前缀项 → reroute（交 beginRun 重新路由）；它之前的普通项 → plain（按当前路径原语义 steer/followUp）；
+ *  它之后的所有项（含其他前缀）→ requeue（作为该 beginRun 的 routing 期入队——并发多条 beginRun 会按「新需求优先」
+ *  互相捆置只留最后一条，不如让它们跟随首条）。无前缀项则全部 plain。 */
+export function splitRoutingBuffer(buffered: string[]): { plain: string[]; reroute: string | undefined; requeue: string[] } {
+  const firstPrefix = buffered.findIndex((t) => parsePrefix(t).path);
+  if (firstPrefix === -1) return { plain: [...buffered], reroute: undefined, requeue: [] };
+  return {
+    plain: buffered.slice(0, firstPrefix),
+    reroute: buffered[firstPrefix],
+    requeue: buffered.slice(firstPrefix + 1),
+  };
+}
+
 // ---------- 运行时桥（genpi 引擎 ↔ pi TUI） ----------
 
 export interface RunTuiOptions {
@@ -148,6 +164,14 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   let pendingResume: string | null = null;
   /** routing 期输入缓冲（日常手感#1）：等路由那几秒打的字不丢——路由完成后注入 */
   let routingBuffer: string[] = [];
+  /** routing 期缓冲消费（自审五遍）：分流决策在纯函数 splitRoutingBuffer（可测），此处只做 IO 分发。
+   *  先整体取出再分发：beginRun 会重置 phase 与 routingBuffer，否则后续 beginRun 吞掉剩余项。 */
+  function drainRoutingBuffer(handlers: { plain: (t: string) => void; prefixed: (t: string) => void }): void {
+    const split = splitRoutingBuffer(routingBuffer);
+    routingBuffer = split.requeue; // 首条前缀项之后的所有项 → 该 beginRun 的 routing 期入队
+    for (const t of split.plain) handlers.plain(t);
+    if (split.reroute) handlers.prefixed(split.reroute);
+  }
   let uiRef: ExtensionUIContext | null = null;
   let apiRef: ExtensionAPI | null = null;
   let live = createStepLiveState();
@@ -397,10 +421,12 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         // 交互v2#4：chat 轮次入滚动背景（recentConversation 注入现成，后续 run 首步自动携带——「先问清楚再动手」不丢背景）
         void ledger.appendConversation(opts.projectRoot, `- chat [chat/直答] ${route.text.slice(0, 40)} → pi 原生会话直答（无产物）`).catch(() => {});
         // routing 期缓冲的输入：作为后续消息排队补发（不丢字）
-        for (const t of routingBuffer) {
-          void Promise.resolve(apiRef?.sendUserMessage(t, { deliverAs: "followUp" })).catch((e) => say(`⚠ ${String(e)}`));
-        }
-        routingBuffer = [];
+        // 自审五遍（跨批次交互）：带前缀的输入是用户明确意志（如等待期输的「1 加个日志」/「0 看看这是啥」），
+        // 不得随当前路由结果走——否则前缀指令被当成聊天内容送进只读会话（v3⑥ 后更加做不了）。重新路由。
+        drainRoutingBuffer({
+          plain: (t) => void Promise.resolve(apiRef?.sendUserMessage(t, { deliverAs: "followUp" })).catch((e) => say(`⚠ ${String(e)}`)),
+          prefixed: (t) => void beginRun(t),
+        });
         return;
       }
       if (likelyChat) apiRef?.appendEntry("genpi/user", { text: `› ${request}` }); // 模型判为工作但启发式判闲聊：补回显
@@ -430,9 +456,11 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       void engine
         .start(currentPath, route.text, (id) => {
           currentRunId = id;
-          // routing 期缓冲的输入：工作路径→steering 注入（runId 已建，首步指令即携带）
-          for (const t of routingBuffer) engine.steer(id, t);
-          routingBuffer = [];
+          // routing 期缓冲的输入：工作路径→steering 注入（runId 已建，首步指令即携带）；带前缀者重新路由（自审五遍）
+          drainRoutingBuffer({
+            plain: (t) => engine.steer(id, t),
+            prefixed: (t) => void beginRun(t),
+          });
         }, { tier: route.tier, waiveClarify: route.waive, waiveReason: route.reason, title: route.title, parentRunId: route.followUp && lastDone ? lastDone.runId : undefined, routeBy: route.by, routeReason: route.reason })
         .catch((e) => {
           say(`⚠ ${String(e)}`);
