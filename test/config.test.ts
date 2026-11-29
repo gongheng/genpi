@@ -65,6 +65,12 @@ describe("config", () => {
     expect(cfg.models.router).toBe("openai/gpt-5-mini"); // 用户级模型角色未被项目 models 覆盖时保留
     const bare = resolveConfig(mkd(), join(mkd(), ".genpi"));
     expect(bare.worktreeSetup).toBeUndefined(); // 缺省不执行引导
+    // 自审四遍：persistStepSessions 三级合并与类型守卫（非布尔忽略；缺省 undefined = 沿用落盘）
+    writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ persistStepSessions: false }));
+    expect(resolveConfig(project, join(home, ".genpi")).persistStepSessions).toBe(false);
+    writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ persistStepSessions: "no" }));
+    expect(resolveConfig(project, join(home, ".genpi")).persistStepSessions).toBeUndefined(); // 非布尔不生效
+    expect(bare.persistStepSessions).toBeUndefined();
   });
 
   it("④ applyDataRoot 设 PI_CODING_AGENT_DIR 并返回路径", () => {

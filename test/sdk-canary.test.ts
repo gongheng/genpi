@@ -150,4 +150,32 @@ describe("SDK 金丝雀（真实 SDK、无模型——升级 pi 后此文件红�
       else process.env.PI_CODING_AGENT_DIR = prevDir;
     }
   });
+
+  it("⑦ 内存会话（persistStepSessions=false 前提）：inMemory 下 sessionId 仍为 UUID（审计索引不丢）、isPersisted=false、sessions 目录根本不建（零落盘）", async () => {
+    const pi = await import("@earendil-works/pi-coding-agent");
+    const home = mkd("genpi-canary-home7-");
+    const agentDir = join(home, ".genpi");
+    mkdirSync(agentDir, { recursive: true });
+    const cwd = mkd("genpi-canary-cwd7-");
+    const prevDir = process.env.PI_CODING_AGENT_DIR;
+    process.env.PI_CODING_AGENT_DIR = agentDir;
+    try {
+      const services = await pi.createAgentSessionServices({ cwd, agentDir });
+      const { session } = await pi.createAgentSessionFromServices({
+        services,
+        sessionManager: pi.SessionManager.inMemory(),
+      });
+      const sid = session.sessionManager.getSessionId();
+      expect(sid).toMatch(/^[0-9a-f-]{36}$/i); // 索引仍可生成——run.sessionIds 不受开关影响
+      expect(session.sessionManager.isPersisted()).toBe(false);
+      expect(session.sessionManager.getSessionFile()).toBeUndefined();
+      session.sessionManager.appendMessage({ role: "user", content: "canary", timestamp: Date.now() } as never); // 有 entry 也不落盘
+      expect(session.sessionManager.getSessionFile()).toBeUndefined();
+      await session.dispose();
+      expect(existsSync(join(agentDir, "sessions"))).toBe(false); // 目录根本不建——与 ⑥ 的真落盘形成对照
+    } finally {
+      if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
+      else process.env.PI_CODING_AGENT_DIR = prevDir;
+    }
+  });
 });

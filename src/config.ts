@@ -12,6 +12,9 @@ export interface ResolvedConfig {
   models: Partial<Record<"implementer" | "reviewer" | "router", string>>;
   /** T38/C4：worktree 新建后执行的依赖引导命令（如 "npm ci"）；缺省不执行 */
   worktreeSetup?: string;
+  /** 步骤会话转录持久化（自审四遍）：缺省 true 沿用既有「供审计」承诺（每步一文件 ~/.genpi/sessions/，永不自动清理，需 genpi clean --sessions 回收）；
+   *  false 则用内存会话——run.sessionIds 索引照常生成但无转录文件，审计靠台账（phase-history 已记证据/用量/问答），零磁盘增长 */
+  persistStepSessions?: boolean;
 }
 
 /** 设定 pi 数据根为 <home>/.genpi（经官方 PI_CODING_AGENT_DIR），返回 agentDir。 */
@@ -51,6 +54,7 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
     budget: typeof merged.budget === "number" ? merged.budget : defaults.budget,
     models: { ...(user.models as object), ...(project.models as object) } as ResolvedConfig["models"],
     ...(typeof merged.worktreeSetup === "string" && merged.worktreeSetup.trim() ? { worktreeSetup: merged.worktreeSetup.trim() } : {}),
+    ...(typeof merged.persistStepSessions === "boolean" ? { persistStepSessions: merged.persistStepSessions } : {}),
   };
 }
 

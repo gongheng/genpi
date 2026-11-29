@@ -92,7 +92,7 @@ export function cachedServices<T>(cache: Map<string, Promise<T>>, key: string, c
   return p;
 }
 
-function buildSessionFactory(): SessionFactory {
+function buildSessionFactory(runnerOpts: { persistStepSessions?: boolean } = {}): SessionFactory {
   // 每 factory 实例独立缓存（createPiStepRunner 每 runner 建一个）：不同 bootstrap 的内联扩展集不共享 services（防扩展污染）
   const servicesCache = new Map<string, Promise<unknown>>();
   return async (opts) => {
@@ -121,7 +121,9 @@ function buildSessionFactory(): SessionFactory {
   }
   const { session } = await pi.createAgentSessionFromServices({
     services,
-    sessionManager: pi.SessionManager.create(opts.cwd),
+    // 持久化可关（自审四遍）：缺省沿用「供审计」落盘；persistStepSessions=false 用内存会话——genpi 自身从不读转录
+    // （/genpi log 读 phase-history），无消费方的持久化是纯磁盘成本；审计靠台账，sessionId 索引不受影响
+    sessionManager: runnerOpts.persistStepSessions === false ? pi.SessionManager.inMemory() : pi.SessionManager.create(opts.cwd),
     ...(model ? { model: model as never } : {}),
   });
   // T39：注册是 defaultActive:false——显式激活（增量，不动其余工具集）
@@ -142,6 +144,8 @@ export interface PiStepRunnerOptions {
   /** 会话当前模型解析器（如跟随交互会话 /model 切换）；优先于 model，低于角色配置 */
   defaultModel?: () => string | undefined;
   onSessionId?: (id: string) => void;
+  /** 步骤会话转录持久化（自审四遍）：缺省 true（既有「供审计」承诺，每步一文件）；false 用内存会话——索引照常、零磁盘增长 */
+  persistStepSessions?: boolean;
   /** 内联 pi 扩展（每 step 会话生效）。 */
   extensions?: InlineExtension[];
   /** 额外扩展文件路径（此外仍有三层自动发现）。 */
@@ -149,7 +153,7 @@ export interface PiStepRunnerOptions {
 }
 
 export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
-  const ownFactory = buildSessionFactory(); // 每 runner 独立：services 缓存随 runner 生命周期，不跨 runner 共享（自审修正）
+  const ownFactory = buildSessionFactory({ persistStepSessions: opts.persistStepSessions }); // 每 runner 独立：services 缓存随 runner 生命周期，不跨 runner 共享（自审修正）
   let active: SessionLike | null = null;
   let aborting = false;
   return {

@@ -51,6 +51,7 @@ export function bootstrap(opts: BootstrapOptions): Bootstrapped {
         additionalExtensionPaths: opts.additionalExtensionPaths,
         models: config.models, // 契约 16：implementer/reviewer 角色模型
         defaultModel: opts.defaultModel, // 跟随交互会话 /model 切换（低于角色配置）
+        persistStepSessions: config.persistStepSessions, // 自审四遍：可关步骤会话落盘（缺省 true 沿用「供审计」）
       }),
     ledger,
     resources: createResourceProvider(),
