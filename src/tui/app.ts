@@ -301,6 +301,19 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       const active = (await ledger.listRuns(opts.projectRoot)).find((r) => r.status === "active" || r.status === "gate");
       runId = active?.id;
     }
+    if (!runId && pendingResume) {
+      // 丢弃出口（交互v2 后续）：欢迎语「/genpi-stop 放弃」对搁置（stopped）run 名副其实——终态化（rejected），
+      // ⏸ 提示链不再轮换；不进 lastDone/followUp 承接（被丢弃 run 非有效上下文）
+      const id = pendingResume;
+      pendingResume = null; // 「继续」不再指向已丢弃 run
+      try {
+        await engine.discard(id, "人工丢弃（欢迎期 /genpi-stop 放弃）");
+        say(`🗑 已丢弃搁置 run ${id}（终态，台账保留不可恢复）`);
+      } catch (e) {
+        say(`⚠ ${String(e)}`);
+      }
+      return;
+    }
     if (!runId) {
       uiRef?.notify("当前没有活跃 run", "info");
       return;
@@ -442,7 +455,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     );
     // /genpi-stop：废弃当前 run（台账保留，可 --resume）——卡死时的 TUI 内出口（契约 19）
     pi.registerCommand("genpi-stop", {
-      description: "废弃当前 run（台账保留，可 --resume 续跑）",
+      description: "运行中 run 搁置（台账保留，可 --resume 续跑）；欢迎期对搁置 run 则终态丢弃（⏸ 提示不再出现）",
       handler: () => stopActiveRun(), // 实现共享 stopActiveRun（Q&A 期输入分支同用，自洽修复）
     });
     pi.on("session_start", (_event, ctx) => {

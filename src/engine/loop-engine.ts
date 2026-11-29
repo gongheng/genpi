@@ -298,6 +298,19 @@ export class LoopEngine {
     this.#emit({ type: "run_stopped", runId, reason }); // 「可 --resume 续跑」提示由展示层统一追加，防重复拼接
   }
 
+  /** 丢弃出口（交互v2 后续）：搁置 run（stopped）终态化——写法对齐 GATE 期 r 终止（rejected + history + conversation 行），
+   * 但不 emit run_done：不进 lastDone/followUp 承接链（被丢弃的 run 不是有效上下文）。运行中 run 仍走 stop（可恢复搁置），
+   * gate 态终态出口仍是 r（契约 3 死等）——discard 只补「搁置后想彻底了结」的缺口（⏸ 提示链不再轮换）。 */
+  async discard(runId: RunId, reason = "人工丢弃（终态，不可恢复）"): Promise<void> {
+    const runDir = await this.deps.ledger.runDir(this.deps.projectRoot, runId);
+    const rec = await this.deps.ledger.readRun(runDir);
+    if (rec.status !== "stopped") throw new Error(`run ${runId} 状态 ${rec.status} 不可丢弃（仅搁置 run 可终态化）`);
+    rec.status = "rejected";
+    await this.deps.ledger.writeRun(runDir, rec);
+    await this.deps.ledger.appendHistory(runDir, { ts: now(), from: rec.currentState, to: rec.currentState, event: "discarded", note: reason });
+    await this.#logConversation(runId, rec.path, rec.request, "rejected", reason);
+  }
+
   /** 契约 5：代码路径必须有隔离 worktree（start/resume 共用）。缺失时补建；成功后落账。 */
   /** 返回 true=依赖引导被用户中断（run 已置 stopped，调用方不进 drive）。 */
   async #ensureRunWorktree(runId: RunId, runDir: string, rec: RunRecord, def: PathDef): Promise<boolean> {

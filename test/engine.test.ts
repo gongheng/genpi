@@ -871,4 +871,24 @@ describe("IMPLEMENT 逐任务循环", () => {
     const done2 = w2.events.find((e) => e.type === "run_done") as { usage?: { input: number; output: number } };
     expect(done2?.usage).toEqual({ input: 1000, output: 130 });
   });
+  it("㊳ 丢弃出口（交互v2 后续）：搁置 run 终态化——rejected+history+conversation 三件套；非 stopped 拒收；不 emit run_done（followUp 链不污染）", async () => {
+    const w = makeWorld((spec, n) => {
+      if (spec.state === "CLARIFY" && n === 1) return { questions: ["发布时区按什么算？"], result: ok() };
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request); // start 后停左 gate（契约 3 死等）
+    w.events.length = 0; // 只观测 discard 相关事件
+
+    await expect(engine.discard(runId, "gate 态不可丢")).rejects.toThrow("不可丢弃"); // gate：终态出口仍是 r，不走 discard
+
+    await engine.stop(runId, "人工搁置");
+    await engine.discard(runId, "人工丢弃（测试）");
+    expect(JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")).status).toBe("rejected"); // 终态：resumable 提示链根除
+    expect(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8")).toContain('"event":"discarded"');
+    expect(readFileSync(join(w.projectRoot, ".genpi", "conversation.md"), "utf8")).toContain("[feature/rejected]"); // 滚动摘要行
+    expect(w.events.filter((e) => e.type === "run_done")).toHaveLength(0); // 不 emit：不进 lastDone/followUp 承接链
+
+    await expect(engine.discard(runId, "终态幂等守卫")).rejects.toThrow("不可丢弃"); // rejected：不可再丢
+  });
 });
