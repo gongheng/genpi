@@ -16,7 +16,8 @@ import { fileURLToPath } from "node:url";
 //    非优雅退出时孤儿化（实测 SIGKILL 后 10 分钟仍存活，连续崩溃逐次堆积）；递归含孙辈。
 // ④ 致命错误可见性（2026-12-06 复盘）：所有「打印报错后退出」的路径必须先恢复终端再打印——
 //    TUI 已进备用屏幕时反序会让报错随 ?1049l 一起消失，用户只见「清屏后回到提示符」。
-// 退出统一兜底覆盖：正常退出 / process.exit / SIGTERM(pi 优雅处理后) / uncaughtException。
+// 退出统一兜底覆盖：正常退出 / process.exit / SIGTERM(pi 优雅处理后) / SIGQUIT(下方) / uncaughtException。
+// SIGINT 由 runTui 接管为优雅 shutdown（pi 挂起期让行）。
 // 注：SIGTERM/SIGHUP 由 pi 自带优雅处理（含扩展 dispose），此处不抢占；V8 abort 无钩子可跑，
 // 是唯一残留缺口（文档化于 README 故障排查）。
 import { crashLog, killDescendants, restoreTerminalIfNeeded, restoreThenReport } from "../dist/safety.js";
@@ -32,6 +33,12 @@ process.on("uncaughtException", (err) => {
 });
 process.on("unhandledRejection", (err) => {
   crashLog("unhandled", err); // 只记录不退出：非致命，交由上层处理
+});
+// SIGQUIT（kill -QUIT）：pi 不处理，默认动作是核心转储——exit 钩子不跑，终端停在备用屏幕。恢复 + 清理后以 131 退出。
+process.on("SIGQUIT", () => {
+  restoreTerminalIfNeeded();
+  killDescendants(process.pid);
+  process.exit(131);
 });
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");

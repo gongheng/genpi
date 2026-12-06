@@ -100,6 +100,18 @@ feature/bugfix 在 `.worktrees/<runId>/` 隔离分支上实施，主工作树零
 
 **✗ genpi 构建产物加载失败**：`dist/` 缺失或损坏（`tsup --clean` 构建中途、依赖损坏），到源码目录 `npm run build`。
 
+**在子目录里启动**：项目根按 `git rev-parse --show-toplevel` 解析（此前按 cwd 找 `.git`，子目录会被误判「无 git」、feature/bugfix 降级为 research，产物落在子目录）；欢迎区会提示 📍 已解析到仓库根，台账/产物在仓库根 `.genpi/`。
+
+**配置写错**：`.genpi/config.json` 或 `~/.genpi/settings.json` 解析失败不再静默（此前吞掉错误直接用默认值）——欢迎区 ⚠ 指明文件，其余配置与默认值照常生效；`genpi clean` 也会打印。
+
+**用法错误直接报错（exit 2）**：未知参数、`--resume` 缺 id 不再静默进 TUI；用法错误先于凭证检查。
+
+**信号**：`kill -INT` 与 Ctrl+C ×2 同路优雅退出（可 `--resume`）；`kill -QUIT` 恢复终端后以 131 退出；SIGTERM/SIGHUP 由 pi 优雅处理。Ctrl+Z 挂起期间收到的 SIGINT 会在 fg 时优雅退出。
+
+**颜色**：`--demo-run` 遵循 `NO_COLOR` / `FORCE_COLOR`，非 TTY 不输出颜色。
+
+**版本提示**：genpi 内嵌自己的 pi，pi 的「Run pi update」提示已关闭（对 genpi 无效）；genpi 更新走 `npm update -g genpi` 或源码 `git pull && npm run build`。
+
 **启动变慢或崩溃于启动期**：每次启动会经 npm registry 检查扩展版本更新（`npm view` × 包数）。网络到 registry.npmjs.org 不稳时（国内常见）可 `PI_OFFLINE=1 genpi` 跳过（也会跳过缺装扩展的在线安装，离线会话照常）。
 
 **LSP 进程残留**：pi-lens 的 LSP 链（~900MB）在极端崩溃（V8 abort）后可能孤儿化——`pkill -f typescript-language-server` 清理；正常退出与可捕获崩溃已由 bin 自动兜底。

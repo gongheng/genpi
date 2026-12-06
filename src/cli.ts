@@ -2,7 +2,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyDataRoot, hasCredentials, resolveConfig } from "../src/config";
+import { applyDataRoot, hasCredentials, resolveConfig, resolveProjectRoot } from "../src/config";
 import { VERSION, runDemoMode, runTui } from "../src/tui/app";
 import { createExtManager, describeMigration, migrateInheritedPiConfig, resolveUninstallSource, sourceName } from "../src/ext-manager";
 import { createFsLedger } from "../src/engine/ledger";
@@ -48,6 +48,26 @@ TUI 内（单输入框，相位决定语义）：
 产物：<项目>/.genpi/{config.json, runs/<runId>/, routing.jsonl, conversation.md}
 文档：README.md · docs/onboarding.md`;
 
+/** TUI 路径参数校验（纯函数，测试面 test/cli-args.test.ts）：只接受 `--resume <runId>`。
+ *  此前任何参数都被静默忽略直接进 TUI——`genpi --instal x`、`genpi --resume`（缺 id）、`genpi bogus` 都看似正常启动。 */
+export function parseTuiArgs(argv: string[]): { ok: true; resumeRunId?: string } | { ok: false; error: string } {
+  const rest = [...argv];
+  const i = rest.indexOf("--resume");
+  let resumeRunId: string | undefined;
+  if (i >= 0) {
+    const v = rest[i + 1];
+    if (v === undefined || v.startsWith("--")) {
+      return { ok: false, error: "--resume 需要 <runId>（runId 见 .genpi/runs/ 目录名或 genpi clean 列表）" };
+    }
+    resumeRunId = v;
+    rest.splice(i, 2);
+  }
+  if (rest.length > 0) {
+    return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi [--resume <runId>]；全部能力见 genpi --help` };
+  }
+  return { ok: true, resumeRunId };
+}
+
 export async function main(argv: string[]): Promise<number> {
   if (argv.includes("--version")) {
     console.log("genpi " + VERSION);
@@ -65,7 +85,9 @@ export async function main(argv: string[]): Promise<number> {
   if (argv.includes("--selftest")) {
     return selftest();
   }
-  const projectRoot = process.cwd();
+  // 项目根按 git toplevel 解析：子目录启动不再误判「无 git」、产物不落子目录（2026-12-06 审查）
+  const cwd = process.cwd();
+  const { projectRoot, fromSubdir } = resolveProjectRoot(cwd);
   const agentDir = applyDataRoot(homedir());
   // 扩展管理子命令：不依赖模型凭证（安装只需 npm/git 网络）
   // 扩展管理顶层命令（对齐 pi 习惯：pi install …→ genpi install …）；genpi ext … 保留为兼容别名
@@ -80,6 +102,12 @@ export async function main(argv: string[]): Promise<number> {
     // T38/C5：worktree/分支清理（干跑列示，--force 执行）；台账 .genpi/runs 永久保留（审计）；不依赖模型凭证
     return cleanCli(argv.slice(1), projectRoot, agentDir);
   }
+  // 用法错误优先于环境错误：未知参数 / --resume 缺 id 先报（exit 2），再谈凭证
+  const tuiArgs = parseTuiArgs(argv);
+  if (!tuiArgs.ok) {
+    console.error(tuiArgs.error);
+    return 2;
+  }
   if (!hasCredentials(agentDir)) {
     console.log("genpi 首次使用：数据根在 " + agentDir);
     console.log("请先配置模型凭证（把 pi 的 auth.json/settings.json 放入上述目录，或运行 pi 并复制其 ~/.pi/agent 配置）。")
@@ -90,10 +118,7 @@ export async function main(argv: string[]): Promise<number> {
   const migrated = migrateInheritedPiConfig(agentDir);
   if (migrated) console.log(describeMigration(migrated));
   const hasGit = existsSync(join(projectRoot, ".git"));
-
-  const resumeIdx = argv.indexOf("--resume");
-  const resumeRunId = resumeIdx >= 0 ? argv[resumeIdx + 1] : undefined;
-  return runTui({ projectRoot, home: homedir(), hasGit, resumeRunId });
+  return runTui({ projectRoot, cwd: fromSubdir ? cwd : undefined, home: homedir(), hasGit, resumeRunId: tuiArgs.resumeRunId });
 }
 
 // ---------- genpi install/uninstall/list/update：安装/卸载/列表/更新（复用 pi PackageManager，装于 ~/.genpi） ----------
@@ -172,6 +197,7 @@ async function cleanCli(argv: string[], projectRoot: string, agentDir: string): 
     return 0;
   }
   const config = resolveConfig(projectRoot, applyDataRoot(homedir()));
+  for (const w of config.warnings) console.error(w);
   const ledger = createFsLedger();
   const runs = await ledger.listRuns(projectRoot);
   const plan = planCleanup(runs, {

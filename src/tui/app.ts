@@ -54,6 +54,15 @@ export function shouldInterceptInput(source: string | undefined): boolean {
   return source === "interactive";
 }
 
+/**
+ * TUI 运行环境缺省（纯函数，env 可注入）：genpi 内嵌自己的 pi，pi 1.7.0 启动期的
+ * 「New version … is available. Run pi update」对 genpi 无效（pi update 更新的是独立 pi），
+ * 关闭其版本检查；用户显式设置优先（2026-12-06 审查）。
+ */
+export function applyTuiEnvDefaults(env: NodeJS.ProcessEnv = process.env): void {
+  env.PI_SKIP_VERSION_CHECK ??= "1";
+}
+
 export function isEscapeInput(data: string): boolean {
   return matchesKey(data, "escape");
 }
@@ -136,6 +145,8 @@ export function splitRoutingBuffer(buffered: string[]): { plain: string[]; rerou
 
 export interface RunTuiOptions {
   projectRoot: string;
+  /** 启动目录；与 projectRoot 不同（子目录启动按 git toplevel 解析）时在欢迎区提示 */
+  cwd?: string;
   home?: string;
   hasGit?: boolean;
   runner?: StepRunner;
@@ -147,6 +158,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     console.log("genpi 需要交互式终端（TTY）。在管道/CI 环境请用：--demo-run（演示）或 headless 引擎（见 docs/onboarding.md）。");
     return 1;
   }
+  applyTuiEnvDefaults();
   const pi = await import("@earendil-works/pi-coding-agent");
   const piSdk = pi; // 别名：genpiExtension 参数 pi(ExtensionAPI) 遮蔽模块导入，渲染器需引模块命名空间（T32）
   const agentDir = applyDataRoot(opts.home ?? homedir());
@@ -192,6 +204,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     if (split.reroute) handlers.prefixed(split.reroute);
   }
   let uiRef: ExtensionUIContext | null = null;
+  let shutdownRef: (() => void) | null = null; // ctx.shutdown（ExtensionContext 公开）：SIGINT 优雅退出用
   let apiRef: ExtensionAPI | null = null;
   let live = createStepLiveState();
   let widgetTimer: ReturnType<typeof setTimeout> | null = null;
@@ -239,6 +252,13 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     uiRef?.setWidget("genpi-stream", undefined);
   }
 
+  /** 启动期提示（随欢迎 widget 展示）：配置解析失败不得静默；子目录启动已解析到仓库根（2026-12-06 审查） */
+  function pushStartupNotices(lines: string[]): void {
+    for (const w of config.warnings) lines.push("", `⚠ ${w}`);
+    if (opts.cwd) {
+      lines.push("", `📍 当前目录 ${opts.cwd} 不是项目根，已按 git 仓库根解析：${opts.projectRoot}（台账/产物在仓库根 .genpi/）`);
+    }
+  }
   // ---- headless 引擎（契约不变：worktree/预算/台账/门禁） ----
   /** 交互会话当前模型（/model 切换后更新；步骤会话跟随，见 bootstrap defaultModel） */
   let lastModel: string | undefined;
@@ -579,6 +599,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     });
     pi.on("session_start", (_event, ctx) => {
       uiRef = ctx.ui;
+      shutdownRef = () => ctx.shutdown();
       if (ctx.model) lastModel = `${ctx.model.provider}/${ctx.model.id}`; // 步骤会话跟随 /model 切换
       // escape 中断（契约 19）：run 相位全程接管（escapeAction 纯函数——无流式窗口也能中断，
       // 修复「按 ESC 没反应」）；其余相位透传，保留编辑器的 Esc 语义（补全菜单等）
@@ -625,9 +646,12 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
           if (resumable) {
             welcomeLines.push("", `⏸ 有未完成循环「${resumable.title ?? resumable.id}」（${resumable.id}）`, "回「继续」续跑 · /genpi-stop 放弃 · 直接输入新需求将自动搁置它（台账保留）");
           }
+          pushStartupNotices(welcomeLines);
           uiRef?.setWidget("genpi-welcome", welcomeLines);
         } catch {
-          uiRef?.setWidget("genpi-welcome", renderWelcome().split("\n"));
+          const lines = renderWelcome().split("\n");
+          pushStartupNotices(lines);
+          uiRef?.setWidget("genpi-welcome", lines);
         }
       })();
     });
@@ -752,6 +776,15 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     sessionManager: pi.SessionManager.create(opts.projectRoot, join(agentDir, "sessions")),
   });
   const mode = new pi.InteractiveMode(runtime, {});
+  // kill -INT → 与 Ctrl+C ×2 同路的优雅 shutdown。此前 pi 依赖的 signal-exit 在「只剩自己监听」时重发信号，
+ // 进程被默认动作打死（exit −2），终端停在备用屏幕；本监听器存在即阻止重发。
+ // 走 ExtensionContext.shutdown()（公开，任意上下文可用）；扩展尚未绑定时退回 exit(130)，由 bin exit 钩子恢复终端。
+ // 注：Ctrl+Z 挂起期间 pi 会临时忽略 SIGINT（shell 里的 Ctrl+C 不得杀死后台进程）——那是对 signal-exit 重发而言；
+ // 本监听器在挂起期间收到 SIGINT（仅 kill -INT 可致，Ctrl+C 走不到后台进程）将于 fg 时优雅退出，可 --resume 续跑。
+  process.on("SIGINT", () => {
+    if (shutdownRef) shutdownRef();
+    else process.exit(130);
+  });
   // 进程安全层 ②：自此 pi 接管终端（备用屏幕/鼠标/kitty），退出兜底才发恢复序列。
   // 必须紧贴 mode.run()：此前任何失败都不得触发 ?1049l（未配对时 Ghostty 会擦掉当前屏幕）
   markTuiStarted();

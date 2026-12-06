@@ -1,8 +1,9 @@
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync, realpathSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { applyDataRoot, hasCredentials, resolveConfig } from "../src/config";
+import { applyDataRoot, hasCredentials, resolveConfig, resolveProjectRoot } from "../src/config";
 
 const dirs: string[] = [];
 function mkd(): string {
@@ -99,5 +100,53 @@ describe("config", () => {
       if (prev === undefined) delete process.env.ANTHROPIC_API_KEY;
       else process.env.ANTHROPIC_API_KEY = prev;
     }
+  });
+
+  it("⑤ 配置解析失败不再静默（2026-12-06 审查）：warnings 指明文件，其余配置与默认值照常生效", () => {
+    const home = mkd();
+    const project = mkd();
+    mkdirSync(join(home, ".genpi"), { recursive: true });
+    writeFileSync(join(home, ".genpi", "settings.json"), JSON.stringify({ budget: 5 }));
+    mkdirSync(join(project, ".genpi"), { recursive: true });
+    writeFileSync(join(project, ".genpi", "config.json"), "{invalid");
+    const cfg = resolveConfig(project, join(home, ".genpi"));
+    expect(cfg.budget).toBe(5); // settings.json 照常生效
+    expect(cfg.warnings).toHaveLength(1);
+    expect(cfg.warnings[0]).toContain(join(project, ".genpi", "config.json"));
+    expect(cfg.warnings[0]).toContain("配置解析失败");
+  });
+
+  it("⑤b 非对象 JSON（数组）同样警告；正常/缺失配置 warnings 为空", () => {
+    const home = mkd();
+    const project = mkd();
+    const clean = resolveConfig(project, join(home, ".genpi"));
+    expect(clean.warnings).toEqual([]);
+    mkdirSync(join(project, ".genpi"), { recursive: true });
+    writeFileSync(join(project, ".genpi", "config.json"), "[1,2]");
+    const cfg = resolveConfig(project, join(home, ".genpi"));
+    expect(cfg.budget).toBe(3);
+    expect(cfg.warnings[0]).toContain("不是 JSON 对象");
+  });
+});
+
+describe("resolveProjectRoot（子目录启动不再误判「无 git」，2026-12-06 审查）", () => {
+  afterEach(() => {
+    for (const d of dirs) rmSync(d, { recursive: true, force: true });
+    dirs.length = 0;
+  });
+  it("⑥ 注入：toplevel 为上级 → 解析到仓库根且 fromSubdir；等于 cwd → false；非仓库 → cwd", () => {
+    expect(resolveProjectRoot("/repo/src", { gitTopLevel: () => "/repo" })).toEqual({ projectRoot: "/repo", fromSubdir: true });
+    expect(resolveProjectRoot("/repo", { gitTopLevel: () => "/repo" })).toEqual({ projectRoot: "/repo", fromSubdir: false });
+    expect(resolveProjectRoot("/repo/src", { gitTopLevel: () => undefined })).toEqual({ projectRoot: "/repo/src", fromSubdir: false });
+  });
+  it("⑦ 真实 git：子目录 → 仓库根（macOS /var→/private/var 符号链接按 realpath 比较）；仓库根本身与非仓库目录 → cwd", () => {
+    const repo = mkd();
+    const init = spawnSync("git", ["init", "-q", repo]);
+    expect(init.status).toBe(0);
+    mkdirSync(join(repo, "src", "deep"), { recursive: true });
+    expect(resolveProjectRoot(join(repo, "src", "deep"))).toEqual({ projectRoot: realpathSync(repo), fromSubdir: true });
+    expect(resolveProjectRoot(repo)).toEqual({ projectRoot: repo, fromSubdir: false });
+    const plain = mkd();
+    expect(resolveProjectRoot(plain)).toEqual({ projectRoot: plain, fromSubdir: false });
   });
 });

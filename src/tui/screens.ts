@@ -9,9 +9,18 @@ export interface HeaderState {
   hasGit: boolean;
 }
 
-const DIM = (s: string) => `\x1b[2m${s}\x1b[22m`;
-const BOLD = (s: string) => `\x1b[1m${s}\x1b[22m`;
-const ACCENT = (s: string) => `\x1b[36m${s}\x1b[39m`;
+/**
+ * ANSI 颜色开关：NO_COLOR 关闭；FORCE_COLOR（≠"0"）强制；否则仅 TTY 且 TERM≠dumb。
+ * `genpi --demo-run | less` 曾写 7 个颜色转义进管道（2026-12-06 审查）。
+ */
+export function colorEnabled(env: NodeJS.ProcessEnv = process.env, isTTY: boolean | undefined = process.stdout.isTTY): boolean {
+  if (env.NO_COLOR !== undefined) return false;
+  if (env.FORCE_COLOR !== undefined && env.FORCE_COLOR !== "0") return true;
+  return isTTY === true && env.TERM !== "dumb";
+}
+const DIM = (s: string) => (colorEnabled() ? `\x1b[2m${s}\x1b[22m` : s);
+const BOLD = (s: string) => (colorEnabled() ? `\x1b[1m${s}\x1b[22m` : s);
+const ACCENT = (s: string) => (colorEnabled() ? `\x1b[36m${s}\x1b[39m` : s);
 
 /** 头部：版本 + 项目目录 + git 状态 + 最少按键提示（pi 风格：信息在头部，不占对话流）。 */
 export function renderHeader(s: HeaderState): string {

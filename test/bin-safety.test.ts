@@ -291,4 +291,42 @@ describe("进程安全层（契约 28：崩溃可观测 / 终端恢复 / 后代�
       }
     });
   });
+
+  describe("⑧ 用法错误与 SIGQUIT（2026-12-06 审查）", () => {
+    const quitStub = `import { markTuiStarted } from "./safety.js";\nexport async function main() { markTuiStarted(); process.stdout.write("\\x1b[?1049h\\x1b[2J\\x1b[H"); setInterval(() => {}, 1000); setTimeout(() => process.kill(process.pid, "SIGQUIT"), 100); return new Promise(() => {}); }\n`;
+    it.skipIf(!existsSync(safetyBuilt))("㉕ 真实入口：未知参数 / --resume 缺 id → exit 2 + 提示（用法错误先于凭证检查：HOME 无凭证亦然）", () => {
+      const home = mkdtempSync(join(tmpdir(), "genpi-home-"));
+      try {
+        const env = { ...process.env, HOME: home };
+        const r = spawnSync(process.execPath, [join(repoRoot, "bin", "genpi.mjs"), "--instal", "x"], { encoding: "utf8", env, timeout: 20_000 });
+        expect(r.status).toBe(2);
+        expect(r.stderr).toContain("未知参数：--instal x");
+        const r2 = spawnSync(process.execPath, [join(repoRoot, "bin", "genpi.mjs"), "--resume"], { encoding: "utf8", env, timeout: 20_000 });
+        expect(r2.status).toBe(2);
+        expect(r2.stderr).toContain("--resume 需要 <runId>");
+      } finally {
+        rmSync(home, { recursive: true, force: true });
+      }
+    });
+    it.skipIf(!existsSync(safetyBuilt))("㉖ SIGQUIT：TUI 接管后 kill -QUIT → 以 131 退出、无多余输出（此前默认核心转储，exit 钩子不跑）", () => {
+      const l = layout(quitStub);
+      try {
+        const r = l.run(); // 非 TTY：恢复序列 no-op，退出码可观测
+        expect(r.status).toBe(131);
+        expect(r.stderr).toBe("");
+      } finally {
+        l.cleanup();
+      }
+    });
+    it.skipIf(!existsSync(safetyBuilt) || !canPty)("㉗ SIGQUIT 伪终端：退出前写出 ?1049l（终端已恢复，不停留在备用屏幕）", () => {
+      const l = layout(quitStub);
+      try {
+        const out = runInPty([process.execPath, join(l.dir, "bin", "genpi.mjs")], l.dir);
+        expect(out.includes("\x1b[?1049h")).toBe(true);
+        expect(out.includes("\x1b[?1049l")).toBe(true);
+      } finally {
+        l.cleanup();
+      }
+    });
+  });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { escapeAction, isEscapeInput, parseGateCommand, routeUserInput, shouldInterceptInput, splitRoutingBuffer, toolPolicyAtRoute, type InputPhase } from "../src/tui/app";
+import { applyTuiEnvDefaults, escapeAction, isEscapeInput, parseGateCommand, routeUserInput, shouldInterceptInput, splitRoutingBuffer, toolPolicyAtRoute, type InputPhase } from "../src/tui/app";
+import { colorEnabled, renderWelcome } from "../src/tui/screens";
 
 describe("门禁命令解析（聊天内 a/c/r）", () => {
   it("① a/批准/通过/approve → 批准", () => {
@@ -130,6 +131,39 @@ describe("escape 归属判定（无流式窗口也可中断——修复「按 ES
     for (const phase of ["idle", "routing", "gate"] as InputPhase[]) {
       expect(escapeAction(phase, true)).toBe("pass");
       expect(escapeAction(phase, false)).toBe("pass");
+    }
+  });
+});
+
+describe("TUI 运行环境缺省 / SIGINT 接管（2026-12-06 审查）", () => {
+  it("applyTuiEnvDefaults：关闭 pi 版本检查（「Run pi update」对 genpi 无效）；用户显式设置优先", () => {
+    const env: NodeJS.ProcessEnv = {};
+    applyTuiEnvDefaults(env);
+    expect(env.PI_SKIP_VERSION_CHECK).toBe("1");
+    const explicit: NodeJS.ProcessEnv = { PI_SKIP_VERSION_CHECK: "" }; // 显式空串也算显式
+    applyTuiEnvDefaults(explicit);
+    expect(explicit.PI_SKIP_VERSION_CHECK).toBe("");
+  });
+});
+
+describe("screens 颜色开关：NO_COLOR / FORCE_COLOR / 非 TTY（--demo-run | less 不污染）", () => {
+  it("colorEnabled：NO_COLOR 优先关；FORCE_COLOR（≠0）强制开；缺省仅 TTY 且 TERM≠dumb", () => {
+    expect(colorEnabled({ NO_COLOR: "1", FORCE_COLOR: "1" }, true)).toBe(false);
+    expect(colorEnabled({ FORCE_COLOR: "1" }, false)).toBe(true);
+    expect(colorEnabled({ FORCE_COLOR: "0" }, false)).toBe(false);
+    expect(colorEnabled({}, true)).toBe(true);
+    expect(colorEnabled({}, false)).toBe(false);
+    expect(colorEnabled({ TERM: "dumb" }, true)).toBe(false);
+  });
+  it("renderWelcome：按开关输出/省略 ANSI", () => {
+    process.env.FORCE_COLOR = "1";
+    try {
+      expect(renderWelcome()).toContain("\x1b[");
+      process.env.NO_COLOR = "1";
+      expect(renderWelcome()).not.toContain("\x1b[");
+    } finally {
+      delete process.env.FORCE_COLOR;
+      delete process.env.NO_COLOR;
     }
   });
 });

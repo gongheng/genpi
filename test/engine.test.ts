@@ -53,6 +53,7 @@ function makeWorld(handler: FakeRunner["handler"], request = "加定时发布") 
     worktreeDir: ".worktrees/",
     budget: 3,
     models: {},
+    warnings: [],
   };
   const resources: ResourceProvider = { byState: (s) => [`方法论:${s}`], preamble: () => "常驻约束" };
   const wtSeen = new Set<string>(); // P0 resume 补建：fake worktree 目录真建出来（existsSync 可判），复用/挂回 created=false
