@@ -1,7 +1,7 @@
 // 进程安全层（契约 28，自审 2026-12-02）：bin/genpi.mjs 引用的可测试核心。
 // 三件事：①崩溃可观测性 ②终端模式恢复 ③后代进程兜底清理。纯函数 + 可注入依赖
 // （fs/spawn/kill/write），生产包装与测试注入共用同一实现（契约测试 test/bin-safety.test.ts）。
-import { appendFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, mkdirSync, writeSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 
@@ -73,6 +73,35 @@ export function restoreTerminal(deps: RestoreTerminalDeps = {}): boolean {
   } catch {
     return false;
   }
+}
+
+/** restoreThenReport 依赖注入面（测试用）。 */
+export interface RestoreThenReportDeps extends RestoreTerminalDeps {
+  report?: (text: string) => void;
+}
+
+/**
+ * ④ 致命错误可见性：先恢复终端，再打印报错——顺序不可反。
+ * TUI 已进入备用屏幕（?1049h）时若先打印再恢复，报错画在备用屏幕里，随后 ?1049l 一发就随备用屏幕
+ * 一起消失——用户只看到「清屏后回到提示符」，不知道 genpi 为何退出（2026-12-06 复盘）。
+ * 非 TTY 下 restoreTerminal 为 no-op，只剩打印。默认 reporter 直写 fd 2（同步，process.exit 不截断），
+ * fd 2 不可用时退回 console.error；report 抛错不向上冒泡（退出路径不许再炸）。返回是否发送了恢复序列。
+ */
+export function restoreThenReport(text: string, deps: RestoreThenReportDeps = {}): boolean {
+  const restored = restoreTerminal(deps);
+  try {
+    (deps.report ??
+      ((t) => {
+        try {
+          writeSync(2, `${t}\n`);
+        } catch {
+          console.error(t);
+        }
+      }))(text);
+  } catch {
+    /* stderr 已断——证据已在 crash 日志，不再抛 */
+  }
+  return restored;
 }
 
 /**
