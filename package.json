@@ -33,12 +33,14 @@
     "build": "tsup src/cli.ts src/safety.ts src/config.ts src/agent/step-runner.ts src/engine/bootstrap.ts src/resources/index.ts --format esm --dts --clean --outDir dist && node scripts/copy-resources.mjs",
     "test": "vitest run",
     "smoke:e2e": "npm run build && node scripts/smoke-e2e.mjs",
+    "smoke:acp": "npm run build && node scripts/smoke-acp.mjs",
     "test:router:live": "GENPI_LIVE=1 vitest run test/router.live.test.ts",
     "check:resources": "node scripts/check-resources.mjs",
     "prepare": "npm run build",
-    "prepublishOnly": "npm run check:resources && npm test && npm run build && node scripts/smoke-e2e.mjs --if-creds && GENPI_LIVE=1 vitest run test/router.live.test.ts"
+    "prepublishOnly": "npm run check:resources && npm test && npm run build && node scripts/smoke-e2e.mjs --if-creds && npm run smoke:acp && GENPI_LIVE=1 vitest run test/router.live.test.ts"
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "^2.12.1",
     "@earendil-works/pi-coding-agent": "^1.7.0",
     "@earendil-works/pi-tui": "1.7.0",
     "typebox": "1.3.27"

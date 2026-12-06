@@ -19,6 +19,7 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi runs [--active]       列出台账 run（可续跑在前；--active 只列可续跑）——runId 由此获取
   genpi --demo-run            无模型演示模式（无需凭证）
   genpi --selftest            自检：数据根/配置/方法论资源/SDK
+  genpi acp                    ACP v1 agent（stdio NDJSON）——供 Zed 等 ACP 客户端的 Agent Panel 接入（README「在 Zed 中使用」）
   genpi --version | --help
 
 清理（干跑列示，--force 执行；台账 .genpi/runs 永久保留）：
@@ -86,6 +87,15 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (argv.includes("--selftest")) {
     return selftest();
+  }
+  // ACP 子命令（契约 29）：stdio NDJSON 承载 ACP v1，由 Zed agent_servers 等客户端拉起；SDK 仅在此分支动态加载
+  if (argv[0] === "acp") {
+    if (argv.length > 1) {
+      console.error(`未知参数：${argv.slice(1).join(" ")}\n  用法：genpi acp（由 ACP 客户端如 Zed 经 stdio 拉起）`);
+      return 2;
+    }
+    const { runAcpMode } = await import("./acp/acp.js");
+    return runAcpMode({ home: homedir() });
   }
   // 项目根按 git toplevel 解析：子目录启动不再误判「无 git」、产物不落子目录（2026-12-06 审查）
   const cwd = process.cwd();
@@ -333,6 +343,12 @@ async function selftest(): Promise<number> {
     checks.push({ name: "pi SDK 可 import", ok: true });
   } catch {
     checks.push({ name: "pi SDK 可 import", ok: false });
+  }
+  try {
+    await import("@agentclientprotocol/sdk");
+    checks.push({ name: "ACP SDK 可 import", ok: true });
+  } catch {
+    checks.push({ name: "ACP SDK 可 import", ok: false });
   }
   // 自审九遍（用户视角）：上面四项只验「装得上」，今日新增的 SDK 依赖面一项没盖——用户升级 pi 后 --selftest 全绿，
   // 却在 TUI 里才发现只读护栏失效。补两项真会话探测（零模型、零凭证，与金丝雀同思路）：
