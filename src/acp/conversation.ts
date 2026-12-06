@@ -2,13 +2,16 @@
 // 输出「消息 / 工具事件」（SessionUpdate），不碰协议帧。
 // 回合模型：一条 session/prompt = 一个回合，挂到停点（gate_opened / agent_question / run_done / run_stopped）才以 stopReason 结算；
 // 引擎在后台驱动，期间事件持续以 session/update 流出。
-// 接线进度：T1 握手/欢迎/无凭证 → T2 工作路径 engine.start + 引擎事件映射 → T3 门禁 a/c/r/p 作答 → T4 ❓/中断/续跑 → T5 并发护栏 → T6 chat → T7 关闭。
+// 接线进度：T1 握手/欢迎/无凭证 → T2 工作路径 engine.start + 引擎事件映射 → T3 门禁 a/c/r/p 作答 → T4 ❓/中断/续跑/废弃/日志 → T5 并发护栏 → T6 chat → T7 关闭。
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import type { Bootstrapped, BootstrapOptions } from "../engine/bootstrap";
+import { isResumable } from "../engine/ledger";
 import { GenpiActiveRunError } from "../engine/loop-engine";
 import { isQuestionShaped, parsePrefix, routeRequest } from "../router";
-import { artifactPreview, routeUserInput, splitRoutingBuffer, type InputPhase } from "../tui/app";
-import { fmtRoute, gateHint } from "../tui/screens";
+import { artifactPreview, escapeAction, routeUserInput, splitRoutingBuffer, type InputPhase } from "../tui/app";
+import { fmtRoute, formatHistoryLines, gateHint } from "../tui/screens";
 import type { EngineEvent, PathId } from "../types";
 import { createYamlFilter, mapEngineEvent, type MapContext } from "./mapper";
 
@@ -43,8 +46,11 @@ export class Conversation {
   private currentRunId: string | null = null;
   private currentPath: PathId = "feature";
   private pendingResume: string | null = null;
+  /** 欢迎期可续跑目标就位（最新 active/gate/stopped run，与 TUI 启动期同式）：send 前等待——「继续」与 /genpi-stop 丢弃都依赖它 */
+  private ready: Promise<void>;
   private chatSticky = false;
-  private cancelRequested = false; // session/cancel 记账（T4 填充四相位语义；run_stopped 据此以 cancelled 结算）
+  /** session/cancel 记账：属于下一次回合结算（run_stopped 据此以 cancelled 结算；endTurn 消费即清） */
+  private cancelRequested = false;
   private answerResolver: ((a: string) => void) | null = null;
   /** routing 期输入缓冲：路由完成后按 splitRoutingBuffer 分发（带前缀者重新路由） */
   private routingBuffer: string[] = [];
@@ -66,6 +72,12 @@ export class Conversation {
       ask: (q) => this.ask(q),
       defaultModel: () => undefined,
     });
+    this.ready = this.#booted.ledger
+      .listRuns(deps.projectRoot)
+      .then((runs) => {
+        this.pendingResume = runs.filter((r) => isResumable(r.status)).at(-1)?.id ?? null;
+      })
+      .catch(() => {});
   }
   get phase(): InputPhase {
     return this.#phase;
@@ -78,29 +90,45 @@ export class Conversation {
   }
 
   /** 一条 session/prompt = 一个回合：到达停点时以 stopReason 结算 */
-  send(text: string): Promise<{ stopReason: StopReason }> {
-    if (!text.trim()) return Promise.resolve({ stopReason: "end_turn" });
+  async send(text: string): Promise<{ stopReason: StopReason }> {
+    await this.ready;
+    const trimmed = text.trim();
+    if (!trimmed) return { stopReason: "end_turn" };
     if (!this.deps.hasCredentials()) {
       this.say(`genpi 首次使用：数据根在 ${this.deps.agentDir}\n请先配置模型凭证（把 pi 的 auth.json/settings.json 放入上述目录，或运行 pi 并复制其 ~/.pi/agent 配置）。\n详见 README「首次配置」。`);
-      return Promise.resolve({ stopReason: "end_turn" });
+      return { stopReason: "end_turn" };
+    }
+    // 与 TUI 同序：/genpi log [n]（含斜杠命令形式 /genpi-log）→ /genpi-stop → 门禁期预览 → routeUserInput
+    const log = /^\/genpi(?:\s+log|-log)(\s+(\d+))?$/i.exec(trimmed);
+    if (log) {
+      await this.showGenpiLog(Number(log[1] ?? 15));
+      return { stopReason: "end_turn" };
+    }
+    if (/^\/genpi-stop$/i.test(trimmed)) {
+      await this.stopActiveRun(); // 运行中搁置的 run_stopped 负责结束那条打开的回合；本条直接结束
+      return { stopReason: "end_turn" };
     }
     // 门禁期预览命令（与 TUI 同序，先于 routeUserInput：gate 相位的 p 不被当门禁命令）：按需拉取审批对象，不默认刷屏
-    if (this.#phase === "gate" && /^(p|预览|preview)$/i.test(text.trim())) {
+    if (this.#phase === "gate" && /^(p|预览|preview)$/i.test(trimmed)) {
       this.say(this.gatePreview());
-      return Promise.resolve({ stopReason: "end_turn" });
+      return { stopReason: "end_turn" };
     }
-    const r = routeUserInput(this.#phase, this.currentRunId, text, this.pendingResume !== null, this.chatSticky);
+    const r = routeUserInput(this.#phase, this.currentRunId, trimmed, this.pendingResume !== null, this.chatSticky);
     switch (r.target) {
       case "start":
-        return this.beginRun(text);
+        return this.beginRun(trimmed);
       case "answer": {
         // 先注册等待者再放行引擎：答案注入后引擎同步续跑，下一停点到达时回合已在等待
         const turn = this.waitTurn();
         this.#phase = this.currentRunId ? "run" : "idle";
-        this.answerResolver?.(text);
+        this.answerResolver?.(trimmed);
         this.answerResolver = null;
         return turn;
       }
+      case "resume":
+        if (this.pendingResume) return this.resumeRun(this.pendingResume);
+        this.say("没有可恢复的循环");
+        return { stopReason: "end_turn" };
       case "gate": {
         // 回合同样挂到下一停点：approve/request_changes → 引擎续跑到下一门禁或 done；reject → run_done。先注册等待者再放行引擎
         const turn = this.waitTurn();
@@ -117,16 +145,16 @@ export class Conversation {
       }
       case "gate-hint":
         this.say(r.hint ?? gateHint()); // 非法输入：用法提示，门禁状态不变
-        return Promise.resolve({ stopReason: "end_turn" });
+        return { stopReason: "end_turn" };
       case "routing-queue":
-        this.routingBuffer.push(text); // 路由完成后注入（不丢字）
-        return Promise.resolve({ stopReason: "end_turn" });
+        this.routingBuffer.push(trimmed); // 路由完成后注入（不丢字）
+        return { stopReason: "end_turn" };
       case "steer":
-        if (this.currentRunId) this.#booted.engine.steer(this.currentRunId, text); // 运行中插话：下一 step 边界注入，立即结束本条
-        return Promise.resolve({ stopReason: "end_turn" });
+        if (this.currentRunId) this.#booted.engine.steer(this.currentRunId, trimmed); // 运行中插话：下一 step 边界注入，立即结束本条
+        return { stopReason: "end_turn" };
       default:
-        this.say("⚠ 该输入语义尚未接线"); // resume（T4）/chat-continue（T6）
-        return Promise.resolve({ stopReason: "end_turn" });
+        this.say("⚠ 该输入语义尚未接线"); // chat-continue（T6）
+        return { stopReason: "end_turn" };
     }
   }
 
@@ -139,6 +167,12 @@ export class Conversation {
     void (async () => {
       const t0 = Date.now();
       const route = await routeRequest(text, this.deps.classify, { allowCodePaths: this.deps.hasGit, lastRun: this.lastDone ?? undefined });
+      if (this.cancelRequested) {
+        // 路由期被 session/cancel：路由完成也不建 run/chat，回合以 cancelled 结算
+        this.#phase = "idle";
+        this.endTurn("cancelled");
+        return;
+      }
       void ledger // 写失败绝不阻塞路由
         .appendRouting(this.deps.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: text.slice(0, 64) })
         .catch(() => {});
@@ -193,10 +227,88 @@ export class Conversation {
     return turn;
   }
 
-  /** session/cancel = TUI 的 ESC（T4 填充四相位语义） */
-  cancel(): void {}
+  /** session/cancel = TUI 的 ESC：动作由 escapeAction 纯函数定（run 中断步骤 / 待答期以中断文本作答），ACP 多一相位——
+   * routing 期记标志，路由完成后不建 run/chat；gate/idle 忽略（无回合可结束；门禁用 a/c/r 作答）。 */
+  cancel(): void {
+    const act = escapeAction(this.#phase, this.answerResolver !== null);
+    if (act === "abort-step") {
+      this.cancelRequested = true;
+      // abort 返回 false = 无活跃步骤可断（建会话/worktree 建立窗口）：与 TUI 同款提示，回合保持打开到下一停点
+      if (!this.#booted.engine.abort()) this.say("⏹ 当前无活跃步骤（run 启动中，如需放弃用 /genpi-stop）");
+      return;
+    }
+    if (act === "abort-qa") {
+      this.answerResolver?.("（用户中断，请停止当前步骤）");
+      this.answerResolver = null;
+      this.#booted.engine.abort(); // 同步置 abort 标志：引擎 ask 返回后在问/步边界消费，run 转 stopped（无打开回合，由 run_stopped 报）
+      this.cancelRequested = true;
+      this.say("⏹ 中断当前步骤…（run 保留，可继续或 /genpi-stop 废弃）");
+      return;
+    }
+    if (this.#phase === "routing") this.cancelRequested = true;
+  }
   /** 连接关闭收尾：停活跃 run、dispose chat（T7 填充） */
   async shutdown(_reason: string): Promise<void> {}
+
+  /** 「继续」：从台账续跑搁置/中断的 run（与 TUI resumeRun 同式）；回合挂到续跑后的首个停点 */
+  private resumeRun(runId: string): Promise<{ stopReason: StopReason }> {
+    this.pendingResume = null;
+    this.chatSticky = false; // 恢复工作相位，退出问答粘性
+    this.say(`恢复运行 ${runId}…`);
+    this.currentRunId = runId;
+    this.#phase = "run";
+    const turn = this.waitTurn();
+    void this.#booted.engine.resume(runId).catch((e) => {
+      this.say(`⚠ ${String(e)}`);
+      this.currentRunId = null;
+      this.#phase = "idle";
+      this.endTurn("end_turn");
+    });
+    return turn;
+  }
+
+  /** /genpi-stop（与 TUI stopActiveRun 同式）：运行中/gate 期 = 搁置可续（先答挂起问题再 stop）；
+   * 欢迎期对搁置 run = 终态丢弃（⏸ 提示链不再轮换，「继续」不再指向它）；台账兜底找活跃 run。 */
+  private async stopActiveRun(): Promise<void> {
+    let runId: string | null = this.currentRunId;
+    if (!runId) runId = (await this.ledger.listRuns(this.deps.projectRoot)).find((r) => r.status === "active" || r.status === "gate")?.id ?? null;
+    if (!runId && this.pendingResume) {
+      const id = this.pendingResume;
+      this.pendingResume = null; // 「继续」不再指向已丢弃 run
+      try {
+        await this.#booted.engine.discard(id, "人工丢弃（欢迎期 /genpi-stop 放弃）");
+        this.say(`🗑 已丢弃搁置 run ${id}（终态，台账保留不可恢复）`);
+      } catch (e) {
+        this.say(`⚠ ${String(e)}`);
+      }
+      return;
+    }
+    if (!runId) {
+      this.say("当前没有活跃 run");
+      return;
+    }
+    if (this.answerResolver) {
+      this.answerResolver("（用户已废弃 run，请停止当前步骤）");
+      this.answerResolver = null;
+    }
+    await this.#booted.engine.stop(runId); // 默认原因「人工废弃」；run_stopped 负责结束打开的回合与 ⏹ 提示
+  }
+
+  /** /genpi log [n]（与 TUI 同式）：目标 = 当前 run → 最近完成轮 → 台账最新 */
+  private async showGenpiLog(n: number): Promise<void> {
+    try {
+      const target = this.currentRunId ?? this.lastDone?.runId ?? (await this.ledger.listRuns(this.deps.projectRoot)).at(-1)?.id;
+      if (!target) {
+        this.say("（还没有任何 run）");
+        return;
+      }
+      const dir = await this.ledger.runDir(this.deps.projectRoot, target);
+      const raw = readFileSync(join(dir, "phase-history.jsonl"), "utf8").split("\n").filter(Boolean);
+      this.say(`📋 ${target} 最近转移：\n${formatHistoryLines(raw, n)}`);
+    } catch {
+      this.say("（历史不可读：run 可能已清理）");
+    }
+  }
 
   /** 引擎事件 → 消息（经 mapper）+ 停点结算。相位/currentRunId 以事件为准（与 TUI 同）。 */
   onEvent(e: EngineEvent): void {
@@ -224,8 +336,7 @@ export class Conversation {
         this.currentRunId = null;
         this.#phase = "idle";
         this.pendingResume = e.runId; // 中断/耗尽/搁置后回「继续」可续跑
-        this.endTurn(this.cancelRequested ? "cancelled" : "end_turn");
-        this.cancelRequested = false;
+        this.endTurn(this.cancelRequested ? "cancelled" : "end_turn"); // ESC 中断结算为 cancelled（规范要求），/genpi-stop 等人工搁置为 end_turn
         break;
     }
   }
@@ -263,6 +374,7 @@ export class Conversation {
     return new Promise((resolve) => this.waiters.add(resolve));
   }
   private endTurn(reason: StopReason): void {
+    this.cancelRequested = false; // 取消标志属于本次回合：结算即消费，不毒害下一回合的 stopped 结算
     const w = [...this.waiters];
     this.waiters.clear();
     for (const resolve of w) resolve({ stopReason: reason });

@@ -61,14 +61,17 @@ const ok = (artifacts: string[] = []): StepResult => ({ ok: true, summary: "完�
 /**
  * 脚本化 runner（守纪 agent）：真写文件/真跑命令/真提交。每步 thinking「思考中」+ text「[STATE] 完成」；
  * IMPLEMENT 额外两对 tool_start/tool_end（edit / bash；契约 29 工具卡事件）；`hangAt` 命中的状态发「处理中」后挂起直到 abort()
- * （返回 aborted）或 release()（放行走正常路径）；`question:true` 时 CLARIFY 发 question「要手机号登录吗？」。
+ * （返回 aborted）或 release()（闸门式放行：此后含「继续」续跑的同类步骤都不再挂起）；
+ * `question:true` 时 CLARIFY 发 question「要手机号登录吗？」——仅首次：instruction 已带该问（已有问答上下文）即不重复问。
  */
 export function createScriptedRunner(opts: { hangAt?: StateId; question?: boolean } = {}): StepRunner & { calls: StepSpec[]; release(): void } {
   const calls: StepSpec[] = [];
   let settle: ((how: "abort" | "release") => void) | null = null;
+  let released = false;
   const runner: StepRunner & { calls: StepSpec[]; release(): void } = {
     calls,
     release() {
+      released = true;
       settle?.("release");
     },
     abort() {
@@ -77,8 +80,8 @@ export function createScriptedRunner(opts: { hangAt?: StateId; question?: boolea
     async run(spec, onEvent) {
       calls.push(spec);
       onEvent({ type: "thinking", delta: "思考中" });
-      if (opts.question && spec.state === "CLARIFY") onEvent({ type: "question", text: "要手机号登录吗？" });
-      if (opts.hangAt === spec.state) {
+      if (opts.question && spec.state === "CLARIFY" && !spec.instruction.includes("要手机号登录吗？")) onEvent({ type: "question", text: "要手机号登录吗？" });
+      if (opts.hangAt === spec.state && !released) {
         onEvent({ type: "text", delta: `${spec.state} 处理中` });
         const how = await new Promise<"abort" | "release">((resolve) => {
           settle = resolve;

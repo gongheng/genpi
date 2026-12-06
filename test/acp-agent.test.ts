@@ -1,5 +1,6 @@
-// ACP agent 协议面（契约 29 · T1/T2/T3）：握手/会话/欢迎/无凭证指引/stdout 零写入（T1）；engine.start 接线 + 引擎事件→session/update（T2）；
-// 门禁 a/c/r/p 作答、回合挂到下一停点、GATE_MR 批准到 ✔ / reject 终止（T3）——SDK 进程内直连，零模型零凭证。
+// ACP agent 协议面（契约 29 · T1/T2/T3/T4）：握手/会话/欢迎/无凭证指引/stdout 零写入（T1）；engine.start 接线 + 引擎事件→session/update（T2）；
+// 门禁 a/c/r/p 作答、回合挂到下一停点、GATE_MR 批准到 ✔ / reject 终止（T3）；❓ 作答、cancel 四相位、「继续」续跑、/genpi-stop、/genpi log（T4）
+// ——SDK 进程内直连，零模型零凭证。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
@@ -372,5 +373,190 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     expect(historyOf(project, runId)).toContain('"event":"gate_reject"');
     expect(shCapture("git branch --list", bare).out).not.toContain(`feature/${runId}`); // 终止不 push
     expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("idle");
+  });
+});
+
+describe("ACP agent（T4 提问/中断/续跑/废弃/日志）", () => {
+  const t1 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t1", waive: false, title, reason: "新功能", by: "model" });
+  const t0 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t0", waive: false, title, reason: "微改动", by: "model" });
+  const turnText = (before: number): string => textChunks(h!.updates.slice(before));
+  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation.phase;
+  const notifyCancel = (sessionId: string): Promise<void> => h!.clientConn.agent.notify("session/cancel", { sessionId });
+  const runJson = (project: string, runId: string): { status: string; currentState: string; budget: Record<string, number> } =>
+    JSON.parse(readFileSync(join(project, ".genpi", "runs", runId, "run.json"), "utf8"));
+  /** t0 跑到 IMPLEMENT 挂起后以 /genpi-stop 搁置：两条回合均 end_turn、⏹ 人工废弃、run stopped（㉕）；㉖ 接着查日志 */
+  async function stopDuringImplement(): Promise<{ project: string; runId: string; sessionId: string }> {
+    const { project } = makeToyRepo();
+    const runner = createScriptedRunner({ hangAt: "IMPLEMENT" });
+    h = await connectAcp({ home: mkd("home"), classify: t0("补一个测试"), bootstrap: scripted(runner) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const a = h.promptText(sessionId, "补一个测试");
+    await waitFor(() => runner.calls.some((c) => c.state === "IMPLEMENT"));
+    const before = h.updates.length;
+    const b = await h.promptText(sessionId, "/genpi-stop");
+    expect(b.stopReason).toBe("end_turn"); // /genpi-stop 自己的回合：stop 完即结束
+    expect((await a).stopReason).toBe("end_turn"); // 被搁置的回合由 run_stopped 结算（非 cancel：用户语义是「废弃」不是「中断」）
+    expect(turnText(before)).toContain("⏹ 人工废弃（台账已存，可「继续」续跑）");
+    const [run] = await createFsLedger().listRuns(project);
+    expect(run.status).toBe("stopped");
+    expect(phaseOf(sessionId)).toBe("idle");
+    return { project, runId: run.id, sessionId };
+  }
+
+  it("㉑ ❓ 作答：CLARIFY 提问 → ❓ 消息 + 回合 end_turn（相位 awaiting-answer）；回复「只要邮箱」→ 携答案续跑到 GATE_DESIGN，不再问；budget 不扣", async () => {
+    const { project } = makeToyRepo();
+    const runner = createScriptedRunner({ question: true });
+    h = await connectAcp({ home: mkd("home"), classify: t1("加登录页"), bootstrap: scripted(runner) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const r = await h.promptText(sessionId, "加登录页");
+    expect(r.stopReason).toBe("end_turn");
+    const text = h.textChunks();
+    expect(text).toContain("❓ 要手机号登录吗？");
+    expect(text).toContain("直接回复本消息即可");
+    expect(phaseOf(sessionId)).toBe("awaiting-answer");
+    const before = h.updates.length;
+    expect((await h.promptText(sessionId, "只要邮箱")).stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain("⏸ GATE GATE_DESIGN");
+    expect(turnText(before)).not.toContain("❓"); // 已答的问题不再问
+    const [run] = await createFsLedger().listRuns(project);
+    expect(runJson(project, run.id).currentState).toBe("GATE_DESIGN");
+    for (const v of Object.values(runJson(project, run.id).budget)) expect(v).toBe(3);
+    const clarify = runner.calls.filter((c) => c.state === "CLARIFY");
+    expect(clarify).toHaveLength(2); // 问→答→重跑 CLARIFY（Q&A 重试）
+    expect(clarify[1].instruction).toContain("A:只要邮箱");
+  });
+
+  it("㉒ IMPLEMENT 进行中 session/cancel：步骤中断、run stopped、回合 cancelled + ⏹ 用户中断；随后「继续」从台账续跑到 GATE_MR（同一 run）", async () => {
+    const { project } = makeToyRepo();
+    const runner = createScriptedRunner({ hangAt: "IMPLEMENT" });
+    h = await connectAcp({ home: mkd("home"), classify: t0("补一个测试"), bootstrap: scripted(runner) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const p = h.promptText(sessionId, "补一个测试");
+    await waitFor(() => runner.calls.some((c) => c.state === "IMPLEMENT"));
+    await notifyCancel(sessionId);
+    const r = await p;
+    expect(r.stopReason).toBe("cancelled");
+    expect(h.textChunks()).toContain("⏹ 用户中断（台账已存，可「继续」续跑）");
+    const [run] = await createFsLedger().listRuns(project);
+    expect(run).toMatchObject({ status: "stopped", currentState: "IMPLEMENT" });
+    expect(phaseOf(sessionId)).toBe("idle");
+    runner.release(); // 放行：续跑后的 IMPLEMENT 不再挂起
+    const before = h.updates.length;
+    expect((await h.promptText(sessionId, "继续")).stopReason).toBe("end_turn");
+    const text = turnText(before);
+    expect(text).toContain(`恢复运行 ${run.id}…`);
+    expect(text).toContain("⏸ GATE GATE_MR");
+    expect(readdirSync(join(project, ".genpi", "runs"), { withFileTypes: true }).filter((d) => d.isDirectory())).toHaveLength(1); // 续跑不建新 run（active.lock 是文件不计）
+    expect(phaseOf(sessionId)).toBe("gate");
+  });
+
+  it("㉓ 待答期 session/cancel（无打开回合）：以中断文本作答并中断步骤 → ⏹ 提示、run stopped；「继续」后再次提问", async () => {
+    const { project } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t1("加登录页"), bootstrap: scripted(createScriptedRunner({ question: true })) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    expect((await h.promptText(sessionId, "加登录页")).stopReason).toBe("end_turn"); // 停在 ❓
+    const [run] = await createFsLedger().listRuns(project);
+    expect(run.status).toBe("active");
+    const before = h.updates.length;
+    await notifyCancel(sessionId); // 回合已结束：无 stopReason 可结算，但 run 必须转 stopped
+    await h.waitFor(() => phaseOf(sessionId) === "idle");
+    expect(turnText(before)).toContain("⏹ 中断当前步骤…（run 保留，可继续或 /genpi-stop 废弃）");
+    expect(turnText(before)).toContain("⏹ 用户中断（台账已存，可「继续」续跑）");
+    expect(runJson(project, run.id).status).toBe("stopped");
+    const before2 = h.updates.length;
+    expect((await h.promptText(sessionId, "继续")).stopReason).toBe("end_turn");
+    expect(turnText(before2)).toContain("❓ 要手机号登录吗？"); // 中断的提问在续跑时重新提出
+    expect(phaseOf(sessionId)).toBe("awaiting-answer");
+  });
+
+  it("㉔ 路由期 session/cancel：路由完成后不建 run/chat；回合 cancelled", async () => {
+    const { project } = makeToyRepo();
+    const runner = createScriptedRunner();
+    let release!: () => void;
+    let classifyCalls = 0;
+    const classify: RouteRequestClassify = async () => {
+      classifyCalls++;
+      await new Promise<void>((r) => (release = r));
+      return { path: "feature", tier: "t1", waive: false, title: "加登录页", reason: "新功能", by: "model" };
+    };
+    h = await connectAcp({ home: mkd("home"), classify, bootstrap: scripted(runner) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const p = h.promptText(sessionId, "加登录页");
+    await waitFor(() => classifyCalls === 1);
+    expect(phaseOf(sessionId)).toBe("routing");
+    const before = h.updates.length;
+    await notifyCancel(sessionId);
+    release();
+    expect((await p).stopReason).toBe("cancelled");
+    expect(turnText(before)).not.toContain("路线"); // 取消的路由不进工作路径
+    expect(existsSync(join(project, ".genpi", "runs"))).toBe(false);
+    expect(runner.calls).toHaveLength(0);
+    expect(phaseOf(sessionId)).toBe("idle");
+  });
+
+  it("㉕ 运行中 prompt「/genpi-stop」：run 搁置（人工废弃，可「继续」）；两条回合均 end_turn", async () => {
+    const { project, runId } = await stopDuringImplement();
+    expect(readFileSync(join(project, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8")).toContain('"event":"stopped"');
+  });
+
+  it("㉖ /genpi log：📋 <runId> 最近转移（默认 15 行、含 →）；/genpi-log 3 恰 3 行；无 run 的会话提示「还没有任何 run」", async () => {
+    const { project, runId, sessionId } = await stopDuringImplement();
+    const history = readFileSync(join(project, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8").trim().split("\n");
+    expect(history.length).toBeGreaterThan(3);
+    const before = h!.updates.length;
+    expect((await h!.promptText(sessionId, "/genpi log")).stopReason).toBe("end_turn");
+    const lines = turnText(before).split("\n");
+    expect(lines[0]).toBe(`📋 ${runId} 最近转移：`);
+    expect(lines).toHaveLength(1 + Math.min(15, history.length));
+    expect(lines[1]).toMatch(/^\d{2}:\d{2}:\d{2} \S+→\S+ /);
+    const before2 = h!.updates.length;
+    expect((await h!.promptText(sessionId, "/genpi-log 3")).stopReason).toBe("end_turn");
+    const three = turnText(before2).split("\n");
+    expect(three[0]).toBe(`📋 ${runId} 最近转移：`);
+    expect(three.slice(1)).toHaveLength(3);
+    for (const l of three.slice(1)) expect(l).toContain("→");
+    // 全新会话（同连接、无 run 的项目）
+    const fresh = await h!.newSession(mkd("proj"));
+    const before3 = h!.updates.length;
+    expect((await h!.promptText(fresh.sessionId, "/genpi log")).stopReason).toBe("end_turn");
+    expect(turnText(before3)).toContain("（还没有任何 run）");
+  });
+
+  it("㉗ 欢迎期 /genpi-stop：搁置 run 终态丢弃（rejected，不可恢复），「继续」不再指向它", async () => {
+    const { project } = makeToyRepo();
+    const home = mkd("home");
+    // 预置：另一引擎实例在同一项目起 research 并在步骤中搁置（同 ④）
+    const { engine } = bootstrap({ projectRoot: project, home, runner: createScriptedRunner({ hangAt: "RESEARCH" }), ask: async () => "好" });
+    const started = engine.start("research", "要不要上 SSR");
+    const runsRoot = join(project, ".genpi", "runs");
+    await waitFor(() => existsSync(runsRoot) && readdirSync(runsRoot).length > 0);
+    const runId = readdirSync(runsRoot)[0];
+    await engine.stop(runId);
+    await started;
+    let classifyCalls = 0;
+    const classify: RouteRequestClassify = async () => {
+      classifyCalls++;
+      return { path: "research", tier: "t1", waive: false, title: "看看现状", reason: "调研", by: "model" };
+    };
+    h = await connectAcp({ home, classify, bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    await h!.waitFor(() => h!.textChunks().includes("⏸ 有未完成循环"));
+    const before = h!.updates.length;
+    expect((await h!.promptText(sessionId, "/genpi-stop")).stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain(`🗑 已丢弃搁置 run ${runId}（终态，台账保留不可恢复）`);
+    expect(runJson(project, runId).status).toBe("rejected");
+    expect(readFileSync(join(project, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8")).toContain('"event":"discarded"');
+    // 丢弃后「继续」不再命中 resume：作为普通需求重新路由（不再指向已丢弃 run）
+    const before2 = h.updates.length;
+    expect((await h.promptText(sessionId, "继续")).stopReason).toBe("end_turn");
+    expect(classifyCalls).toBe(1);
+    expect(turnText(before2)).not.toContain(`恢复运行 ${runId}`);
+    expect((await createFsLedger().listRuns(project)).length).toBeGreaterThan(1);
   });
 });
