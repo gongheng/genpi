@@ -5,6 +5,7 @@ import { isAbsolute, join } from "node:path";
 import type { EngineEvent, StateId } from "../types";
 import { bashExecResult, toolDetail } from "../agent/step-runner";
 import { fmtUsage } from "../engine/loop-engine";
+import { UPGRADE_TOOL_NAME } from "../router";
 import { gateMetaNote } from "../tui/app";
 import { cutBoundary, fmtStepDigest, renderGateBlock } from "../tui/screens";
 
@@ -27,8 +28,10 @@ export function toolTitle(name: string, args: unknown): string {
   return toolDetail(args);
 }
 
-/** 文件型工具的绝对路径（follow-along）：args.path / args.file_path 相对路径按步骤工作目录（worktree）解析；无路径 → undefined */
+/** 文件型工具的绝对路径（follow-along）：args.path / args.file_path 相对路径按步骤工作目录（worktree）解析；无路径 → undefined。
+ *  升级工具 start_run 例外：其 path 是路线 id（feature/bugfix/research/prd），不是文件。 */
 export function toolLocations(name: string, args: unknown, workingDir: string): ToolCallLocation[] | undefined {
+  if (name === UPGRADE_TOOL_NAME) return undefined;
   const a = (args ?? {}) as Record<string, unknown>;
   const p = typeof a.path === "string" ? a.path : typeof a.file_path === "string" ? a.file_path : undefined;
   if (!p) return undefined;

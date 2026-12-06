@@ -1,6 +1,7 @@
 // ACP agent 协议面（契约 29 · T1/T2/T3/T4）：握手/会话/欢迎/无凭证指引/stdout 零写入（T1）；engine.start 接线 + 引擎事件→session/update（T2）；
 // 门禁 a/c/r/p 作答、回合挂到下一停点、GATE_MR 批准到 ✔ / reject 终止（T3）；❓ 作答、cancel 四相位、「继续」续跑、/genpi-stop、/genpi log（T4）；
-// 回合打开期输入护栏：run 期 prompt=steering 立即 end_turn、routing 期入队、新需求优先跨进程自动搁置、GenpiActiveRunError 提示（T5）
+// 回合打开期输入护栏：run 期 prompt=steering 立即 end_turn、routing 期入队、新需求优先跨进程自动搁置、GenpiActiveRunError 提示（T5）；
+// chat 只读直答：流式回答 / 升级工具提示 / 0 前缀 / 粘性续答 / 流式期 cancel 与入队补发 / 生产会话工厂钉工具白名单（T6）
 // ——SDK 进程内直连，零模型零凭证。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -10,9 +11,11 @@ import { bootstrap } from "../src/engine/bootstrap";
 import { createFsLedger } from "../src/engine/ledger";
 import { isTuiStarted } from "../src/safety";
 import { artifactPreview } from "../src/tui/app";
-import type { RouteRequestClassify } from "../src/acp/acp";
+import { createPiChatSession, type RouteRequestClassify } from "../src/acp/acp";
+import type { ChatSessionFactory } from "../src/acp/conversation";
+import { chatToolPolicy } from "../src/router";
 import type { StepEvent, StepRunner } from "../src/types";
-import { cleanupTestDirs, connectAcp, createScriptedRunner, makeToyRepo, mkd, shCapture, textChunks, waitFor, type AcpHarness } from "./acp-harness";
+import { cleanupTestDirs, connectAcp, createFakeChat, createScriptedRunner, makeToyRepo, mkd, shCapture, textChunks, waitFor, type AcpHarness } from "./acp-harness";
 
 const isToolCall = (u: SessionUpdate): u is SessionUpdate & { sessionUpdate: "tool_call" } => u.sessionUpdate === "tool_call";
 const isToolUpdate = (u: SessionUpdate): u is SessionUpdate & { sessionUpdate: "tool_call_update" } => u.sessionUpdate === "tool_call_update";
@@ -666,5 +669,159 @@ describe("ACP agent（T5 回合打开期间的输入与并发护栏）", () => {
     const runs = await createFsLedger().listRuns(project);
     expect(runs).toHaveLength(1);
     expect(runs[0].status).toBe("stopped"); // 竞态败者留 resume 出路，不留 active 孤儿
+  });
+});
+
+describe("ACP agent（T6 chat 只读直答）", () => {
+  const chat: RouteRequestClassify = async () => ({ path: "chat", tier: "t1", waive: false, title: "解释代码", reason: "只读问答", by: "model" });
+  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation.phase;
+  const turnText = (before: number): string => textChunks(h!.updates.slice(before));
+  const conversationMd = (project: string): string => join(project, ".genpi", "conversation.md");
+
+  it("㉜ chat 路由：只读会话流式回答 → end_turn；无路线消息、不建 run；conversation.md 落一行直答；工厂收到 cwd=项目根 / agentDir=<home>/.genpi；相位回 idle", async () => {
+    const { project } = makeToyRepo();
+    const home = mkd("home");
+    const { factory, fake } = createFakeChat("你好！");
+    let received: { cwd: string; agentDir: string } | undefined;
+    const chatSession: ChatSessionFactory = async (o) => {
+      received = { cwd: o.cwd, agentDir: o.agentDir };
+      return factory(o);
+    };
+    h = await connectAcp({ home, classify: chat, chatSession });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const before = h.updates.length;
+    const r = await h.promptText(sessionId, "这个函数是干嘛的？");
+    expect(r.stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain("你好！");
+    expect(turnText(before)).not.toContain("路线"); // 不是工作路径：无路线消息
+    expect(fake.prompts).toEqual(["这个函数是干嘛的？"]);
+    expect(await createFsLedger().listRuns(project)).toHaveLength(0);
+    expect(existsSync(join(project, ".genpi", "runs"))).toBe(false);
+    await waitFor(() => existsSync(conversationMd(project))); // 入史 fire-and-forget（与 TUI 同式）
+    expect(readFileSync(conversationMd(project), "utf8")).toContain("- chat [chat/直答] 这个函数是干嘛的");
+    expect(received).toEqual({ cwd: project, agentDir: join(home, ".genpi") });
+    expect(phaseOf(sessionId)).toBe("idle");
+  });
+
+  it("㉝ 升级工具：模型在只读会话内调 start_run → 工具卡上线程（无文件 locations）+「回复「1 加登录页」」提示；end_turn；升级只是提示，不建 run", async () => {
+    const { project } = makeToyRepo();
+    const { factory } = createFakeChat("这需要改代码才能实现。", { upgrade: { path: "feature", title: "加登录页", reason: "需要改代码" } });
+    h = await connectAcp({ home: mkd("home"), classify: chat, chatSession: factory });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const before = h.updates.length;
+    expect((await h.promptText(sessionId, "帮我加个登录页")).stopReason).toBe("end_turn");
+    const text = turnText(before);
+    expect(text).toContain("回复「1 加登录页」");
+    expect(text).toContain("需要改代码");
+    expect(text).toContain("这需要改代码才能实现"); // 升级提示后模型的收尾说明照常上屏
+    const call = h.updates.slice(before).find(isToolCall);
+    expect(call).toMatchObject({ name: "start_run", status: "in_progress" });
+    expect(call?.locations).toBeUndefined(); // 升级工具的 path 是路线 id，不是文件
+    expect(h.updates.slice(before).some(isToolUpdate)).toBe(true);
+    expect(await createFsLedger().listRuns(project)).toHaveLength(0); // 开跑与否由用户下一条前缀指令决定
+  });
+
+  it("㉞ 「0」前缀：不路由直接只读直答（classify 零调用）；routing.jsonl 记 path=chat；不建 run", async () => {
+    const { project } = makeToyRepo();
+    const classify = vi.fn(chat);
+    const { factory, fake } = createFakeChat("这是工具函数");
+    h = await connectAcp({ home: mkd("home"), classify, chatSession: factory });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const before = h.updates.length;
+    expect((await h.promptText(sessionId, "0 看看这是啥")).stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain("这是工具函数");
+    expect(fake.prompts[0]).toBe("看看这是啥");
+    expect(classify).not.toHaveBeenCalled();
+    const routingPath = join(project, ".genpi", "routing.jsonl");
+    await waitFor(() => existsSync(routingPath));
+    expect(readFileSync(routingPath, "utf8")).toContain('"path":"chat"');
+    expect(await createFsLedger().listRuns(project)).toHaveLength(0);
+  });
+
+  it("㊟ 粘性续答：直答后的问句形追问不重路由（classify 仍 1 次）、同一只读会话续答（工厂仅建 1 次、prompts 2 条）、conversation.md 记「续答」", async () => {
+    const { project } = makeToyRepo();
+    const classify = vi.fn(chat);
+    const { factory, fake } = createFakeChat("答");
+    let sessions = 0;
+    const chatSession: ChatSessionFactory = async (o) => {
+      sessions++;
+      return factory(o);
+    };
+    h = await connectAcp({ home: mkd("home"), classify, chatSession });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    expect((await h.promptText(sessionId, "这个函数是干嘛的？")).stopReason).toBe("end_turn");
+    // 追问避开交付动词：isQuestionShaped 把「写/改/加…」视为交付意图而退出粘性（与 TUI 同）
+    expect((await h.promptText(sessionId, "那它为什么要用可选链？")).stopReason).toBe("end_turn");
+    expect(classify).toHaveBeenCalledTimes(1);
+    expect(sessions).toBe(1); // 续答复用同一会话：携带上文（ACP 线程无客户端侧历史，上下文须由 agent 自持）
+    expect(fake.prompts).toEqual(["这个函数是干嘛的？", "那它为什么要用可选链？"]);
+    expect(fake.disposed).toBe(false); // 问答粘性未退出，会话保留
+    await waitFor(() => existsSync(conversationMd(project)) && readFileSync(conversationMd(project), "utf8").includes("续答"));
+    const conv = readFileSync(conversationMd(project), "utf8");
+    expect(conv).toContain("- chat [chat/直答] 这个函数是干嘛的？ → pi 原生会话直答（无产物）");
+    expect(conv).toContain("- chat [chat/直答] 那它为什么要用可选链？ → pi 原生会话续答（无产物）");
+  });
+
+  it("㊱ chat 流式期：session/cancel 中止会话 → 回合 cancelled；流式期输入入缓冲、回答结束后作为续答补发（同一会话）；会话留到退出问答粘性（前缀工作路径）才 dispose", async () => {
+    const { project } = makeToyRepo();
+    const { factory, fake } = createFakeChat("", { hang: true });
+    h = await connectAcp({ home: mkd("home"), classify: chat, chatSession: factory, bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const a = h.promptText(sessionId, "这个函数是干嘛的？");
+    await waitFor(() => fake.prompts.length === 1);
+    expect(phaseOf(sessionId)).toBe("routing"); // 路由段未结束（流式期）：输入入缓冲，cancel 目标为 chat 会话
+    const before = h.updates.length;
+    expect((await h.promptText(sessionId, "还有什么要注意的？")).stopReason).toBe("end_turn"); // 流式期输入立即结算（T5 routing 期入队语义）
+    expect(turnText(before)).toContain("已记录");
+    await h.clientConn.agent.notify("session/cancel", { sessionId });
+    expect((await a).stopReason).toBe("cancelled");
+    expect(fake.aborted).toBe(true);
+    expect(fake.disposed).toBe(false); // 中断 ≠ 退出粘性：会话保留（TUI 的 ESC 同款——中止流，不销毁 pi 会话）
+    expect(phaseOf(sessionId)).toBe("idle");
+    await waitFor(() => fake.prompts.length === 2); // 缓冲的追问作为续答补发（同一会话，串行）
+    fake.abort(); // 该续答同样挂着：放行（其 prompt 早已 end_turn，无回合待结算）
+    const before2 = h.updates.length;
+    expect((await h.promptText(sessionId, "1 加登录页")).stopReason).toBe("end_turn");
+    expect(turnText(before2)).toContain("⏸ GATE GATE_DESIGN");
+    expect(fake.disposed).toBe(true); // 退出问答粘性（工作路径）：会话 dispose
+    expect(await createFsLedger().listRuns(project)).toHaveLength(1);
+  });
+
+  it("㊲ 生产会话工厂 createPiChatSession（真实 pi SDK，无凭证）：激活工具 = chatToolPolicy()（read/grep/find/ls + start_run），不含 bash/edit/write", async () => {
+    const { project } = makeToyRepo();
+    const s = await createPiChatSession({ cwd: project, agentDir: join(mkd("home"), ".genpi"), onUpgrade: () => {} });
+    try {
+      const names = [...(s.activeToolNames?.() ?? [])].sort();
+      expect(names).toEqual([...chatToolPolicy()].sort());
+      for (const t of ["bash", "edit", "write"]) expect(names).not.toContain(t);
+    } finally {
+      s.dispose();
+    }
+  });
+
+  // spec 清单外补充（自审）：只读会话建不起来（SDK 故障 / 模型不可用）时回合必须以 ⚠ + end_turn 结算，且不得建立问答粘性
+  // （否则后续追问全被导向续答、反复失败）——结算责任收敛在 chatTurn 自身，不依赖调用方
+  it("chat 会话工厂抛错：⚠ 自报 + end_turn（请求不 reject、不悬挂）；不建立问答粘性——下一问句重新路由而非续答", async () => {
+    const { project } = makeToyRepo();
+    const classify = vi.fn(chat);
+    const chatSession: ChatSessionFactory = async () => {
+      throw new Error("boom");
+    };
+    h = await connectAcp({ home: mkd("home"), classify, chatSession });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const before = h.updates.length;
+    expect((await h.promptText(sessionId, "这个函数是干嘛的？")).stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain("⚠ Error: boom"); // 与 TUI 同式 ⚠ ${String(e)}
+    expect(phaseOf(sessionId)).toBe("idle");
+    const before2 = h.updates.length;
+    expect((await h.promptText(sessionId, "那它为什么要用可选链？")).stopReason).toBe("end_turn");
+    expect(turnText(before2)).toContain("⚠ Error: boom");
+    expect(classify).toHaveBeenCalledTimes(2); // 粘性未建立：追问走正常路由（再试建会话）
   });
 });

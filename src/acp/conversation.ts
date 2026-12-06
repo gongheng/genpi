@@ -2,7 +2,7 @@
 // 输出「消息 / 工具事件」（SessionUpdate），不碰协议帧。
 // 回合模型：一条 session/prompt = 一个回合，挂到停点（gate_opened / agent_question / run_done / run_stopped）才以 stopReason 结算；
 // 引擎在后台驱动，期间事件持续以 session/update 流出。
-// 接线进度：T1 握手/欢迎/无凭证 → T2 工作路径 engine.start + 引擎事件映射 → T3 门禁 a/c/r/p 作答 → T4 ❓/中断/续跑/废弃/日志 → T5 并发护栏 → T6 chat → T7 关闭。
+// 接线进度：T1 握手/欢迎/无凭证 → T2 工作路径 engine.start + 引擎事件映射 → T3 门禁 a/c/r/p 作答 → T4 ❓/中断/续跑/废弃/日志 → T5 并发护栏 → T6 chat 只读直答 → T7 关闭。
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
@@ -13,7 +13,7 @@ import { isQuestionShaped, parsePrefix, routeRequest } from "../router";
 import { artifactPreview, escapeAction, routeUserInput, splitRoutingBuffer, type InputPhase } from "../tui/app";
 import { fmtRoute, formatHistoryLines, gateHint } from "../tui/screens";
 import type { EngineEvent, PathId } from "../types";
-import { createYamlFilter, mapEngineEvent, type MapContext } from "./mapper";
+import { createYamlFilter, mapEngineEvent, mapPiEvent, type MapContext } from "./mapper";
 
 /** 只读 chat 会话（pi 原生会话的抽象；T6 的生产工厂与测试假会话同此形状） */
 export interface ChatSession {
@@ -49,6 +49,12 @@ export class Conversation {
   /** 欢迎期可续跑目标就位（最新 active/gate/stopped run，与 TUI 启动期同式）：send 前等待——「继续」与 /genpi-stop 丢弃都依赖它 */
   private ready: Promise<void>;
   private chatSticky = false;
+  /** 问答粘性期的只读会话（TUI 的 pi 原生会话等价物）：续答复用——ACP 线程无客户端侧历史，上下文须由 agent 自持；退出粘性（工作路径/恢复 run）或连接关闭时 dispose */
+  private chatSession: ChatSession | null = null;
+  /** chat 回合进行中：session/cancel 的目标 */
+  private chatStreaming = false;
+  /** 续答串行队列（pi followUp 语义：同一会话同时只跑一个 prompt——并发 prompt 会 throw「already processing」；缓冲补发的多条依次作答） */
+  private chatQueue: Promise<void> = Promise.resolve();
   /** session/cancel 记账：属于下一次回合结算（run_stopped 据此以 cancelled 结算；endTurn 消费即清） */
   private cancelRequested = false;
   private answerResolver: ((a: string) => void) | null = null;
@@ -153,13 +159,18 @@ export class Conversation {
       case "steer":
         if (this.currentRunId) this.#booted.engine.steer(this.currentRunId, trimmed); // 运行中插话：下一 step 边界注入，立即结束本条
         return { stopReason: "end_turn" };
+      case "chat-continue": {
+        // 粘性续答（与 TUI 同式）：不重路由、不建 run；回合挂到回答完毕
+        const turn = this.waitTurn();
+        void this.chatTurn(trimmed, true);
+        return turn;
+      }
       default:
-        this.say("⚠ 该输入语义尚未接线"); // chat-continue（T6）
-        return { stopReason: "end_turn" };
+        return { stopReason: "end_turn" }; // ignore（空文本已在入口返回）
     }
   }
 
-  /** 新需求：路由（与 TUI 同一 routeRequest）→ 决策入史 → chat 只读直答（T6）/ 工作路径自动搁置旧 run → engine.start 后台驱动（回合挂到停点） */
+  /** 新需求：路由（与 TUI 同一 routeRequest）→ 决策入史 → chat 只读直答 / 工作路径自动搁置旧 run → engine.start 后台驱动（回合挂到停点） */
   private beginRun(text: string): Promise<{ stopReason: StopReason }> {
     this.#phase = "routing";
     this.routingBuffer = []; // 新一轮路由：缓冲清零（旧残留不跨轮）
@@ -178,9 +189,13 @@ export class Conversation {
         .appendRouting(this.deps.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: text.slice(0, 64) })
         .catch(() => {});
       if (route.path === "chat") {
-        this.say("⚠ 只读直答尚未接线"); // T6 替换
-        this.#phase = "idle";
-        this.endTurn("end_turn");
+        // 只读直答（T27）：回合挂到回答完毕；流式期相位仍为 routing——此时的输入入缓冲（T5 同款），cancel 目标为 chat 会话
+        await this.chatTurn(route.text, false, true);
+        // routing 期缓冲的输入：普通项作为续答补发（串行，同一会话）；带前缀项是明确意志，重新路由（自审五遍）
+        this.drainRoutingBuffer({
+          plain: (t) => void this.chatTurn(t, true),
+          prefixed: (t) => void this.beginRun(t).catch((e) => this.say(`⚠ ${String(e)}`)),
+        });
         return;
       }
       // 新需求优先（契约 15）：自动搁置同项目活跃 run（含 TUI 进程留下的），台账保留；其 run_stopped 非当前 run，不结束本回合
@@ -196,7 +211,7 @@ export class Conversation {
       this.say(fmtRoute(route.path, route.reason, route.by, { tier: route.tier, waive: route.waive, title: route.title, followUp: route.followUp }) + jitHint);
       this.emit({ sessionUpdate: "session_info_update", title: route.title }); // 线程标题 = run 标题（SHOULD）
       this.#phase = "run";
-      this.chatSticky = false;
+      this.exitChat(); // 工作路径退出问答粘性（只读会话随之 dispose）
       // runId 创建即回调：初始 drive 期间 steering / 路由期缓冲即可注入
       await engine.start(
         this.currentPath,
@@ -231,6 +246,12 @@ export class Conversation {
   /** session/cancel = TUI 的 ESC：动作由 escapeAction 纯函数定（run 中断步骤 / 待答期以中断文本作答），ACP 多一相位——
    * routing 期记标志，路由完成后不建 run/chat；gate/idle 忽略（无回合可结束；门禁用 a/c/r 作答）。 */
   cancel(): void {
+    if (this.chatStreaming) {
+      // chat 流式期：中止只读会话（pi 可能正常 resolve 而非抛错——按取消标志结算 cancelled）；会话保留，问答粘性不退出
+      this.cancelRequested = true;
+      this.chatSession?.abort();
+      return;
+    }
     const act = escapeAction(this.#phase, this.answerResolver !== null);
     if (act === "abort-step") {
       this.cancelRequested = true;
@@ -254,7 +275,7 @@ export class Conversation {
   /** 「继续」：从台账续跑搁置/中断的 run（与 TUI resumeRun 同式）；回合挂到续跑后的首个停点 */
   private resumeRun(runId: string): Promise<{ stopReason: StopReason }> {
     this.pendingResume = null;
-    this.chatSticky = false; // 恢复工作相位，退出问答粘性
+    this.exitChat(); // 恢复工作相位，退出问答粘性
     this.say(`恢复运行 ${runId}…`);
     this.currentRunId = runId;
     this.#phase = "run";
@@ -266,6 +287,65 @@ export class Conversation {
       this.endTurn("end_turn");
     });
     return turn;
+  }
+
+  /** chat 直答一轮：串行排队后执行；任何失败（会话建不起来 / SDK 异常）都以 ⚠ 自报并结算回合——回合绝不悬挂，粘性不建立。
+   *  primary=由 beginRun 路由进入：回答完毕才结束路由段（相位 routing→idle）并进入问答粘性；
+   *  续答（chat-continue / 路由期缓冲补发）相位已是 idle，不碰——并发的前缀重路由拥有相位。 */
+  private chatTurn(text: string, sticky: boolean, primary = false): Promise<void> {
+    const run = this.chatQueue.then(() => this.chatTurnNow(text, sticky, primary)).catch((e) => {
+      this.say(`⚠ ${String(e)}`);
+      if (primary) this.#phase = "idle";
+      this.endTurn("end_turn");
+    });
+    this.chatQueue = run; // 永不 reject：队列不因一次失败卡死
+    return run;
+  }
+
+  private async chatTurnNow(text: string, sticky: boolean, primary: boolean): Promise<void> {
+    this.chatSession ??= await this.deps.chatSession({
+      cwd: this.deps.projectRoot,
+      agentDir: this.deps.agentDir,
+      // 升级工具被执行（交互v3 α）：只读会话答不了 → 提示用户以前缀发起工作循环；不直接开跑（与 TUI 同文）
+      onUpgrade: (p) =>
+        this.say(`⚙ 只读会话无法完成「${p.title}」（${p.reason}）——需要升级为工作循环。\n   回复「1 ${p.title}」等前缀指令即开跑（1 feature / 2 bugfix / 3 research / 4 prd），本对话背景自动带入。`),
+    });
+    if (primary && this.cancelRequested) {
+      // 建会话窗口内被 session/cancel（路由期记账）：不开始回答，不建立粘性
+      this.exitChat();
+      this.#phase = "idle";
+      this.endTurn("cancelled");
+      return;
+    }
+    this.chatStreaming = true;
+    const yaml = createYamlFilter();
+    let unsub = (): void => {};
+    try {
+      unsub = this.chatSession.subscribe((ev) => {
+        for (const u of mapPiEvent(ev, { yaml, workingDir: this.deps.projectRoot })) this.emit(u);
+      });
+      await this.chatSession.prompt(text);
+    } catch (e) {
+      if (!this.cancelRequested) this.say(`⚠ ${String(e)}`); // abort 后 pi 可能 reject：按取消标志静默
+    } finally {
+      unsub();
+      this.chatStreaming = false;
+    }
+    // chat 轮次入滚动背景（交互v2#4：后续 run 首步自动携带——「先问清楚再动手」不丢背景）；写失败不阻塞
+    void this.ledger.appendConversation(this.deps.projectRoot, `- chat [chat/直答] ${text.slice(0, 40)} → pi 原生会话${sticky ? "续答" : "直答"}（无产物）`).catch(() => {});
+    if (primary) {
+      this.#phase = "idle"; // 路由段终点：直答期相位 idle（TUI 同式）
+      this.chatSticky = true; // 进入问答粘性：后续问句形追问直接续答
+    }
+    this.endTurn(this.cancelRequested ? "cancelled" : "end_turn");
+  }
+
+  /** 退出问答粘性：只读会话 dispose（空闲时调用——流式期不会走到工作路径：此时的输入在缓冲里） */
+  private exitChat(): void {
+    this.chatSticky = false;
+    const s = this.chatSession;
+    this.chatSession = null;
+    s?.dispose();
   }
 
   /** /genpi-stop（与 TUI stopActiveRun 同式）：运行中/gate 期 = 搁置可续（先答挂起问题再 stop）；

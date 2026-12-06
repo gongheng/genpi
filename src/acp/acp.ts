@@ -5,14 +5,15 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import type { AgentApp } from "@agentclientprotocol/sdk";
+import { Type } from "typebox";
 import { applyDataRoot, hasCredentials, resolveProjectRoot } from "../config";
 import { bootstrap } from "../engine/bootstrap";
 import type { Bootstrapped, BootstrapOptions } from "../engine/bootstrap";
-import { classifyWithModel, routeRequest } from "../router";
+import { UPGRADE_TOOL_NAME, chatToolPolicy, classifyWithModel, routeRequest } from "../router";
 import { applyTuiEnvDefaults } from "../tui/app";
 import type { PathId } from "../types";
 import { registerAcpHandlers, type SessionEntry } from "./agent";
-import type { ChatSession } from "./conversation";
+import type { ChatSession, ChatSessionFactory } from "./conversation";
 
 export type { ChatSessionFactory } from "./conversation";
 export type RouteRequestClassify = Parameters<typeof routeRequest>[1];
@@ -24,9 +25,48 @@ export interface AcpDeps {
   resolveProjectRoot?: typeof resolveProjectRoot;
   bootstrap?: (o: BootstrapOptions) => Bootstrapped;
   classify?: RouteRequestClassify;
-  chatSession?: (o: { cwd: string; agentDir: string; onUpgrade: (p: { path: PathId; title: string; reason: string }) => void }) => Promise<ChatSession>;
+  chatSession?: ChatSessionFactory;
   hasCredentials?: (agentDir: string) => boolean;
   hasGit?: (projectRoot: string) => boolean;
+}
+
+/**
+ * 生产 chat 会话工厂（契约 29）：无头只读 pi 会话——激活工具 = chatToolPolicy()（read/grep/find/ls + 升级工具 start_run，
+ * 与 TUI enterChatTools/registerTool 同一策略与同文描述）；内存会话，不落转录。pi SDK 动态 import：不进 cli 启动 chunk。
+ */
+export async function createPiChatSession(o: { cwd: string; agentDir: string; onUpgrade: (p: { path: PathId; title: string; reason: string }) => void }): Promise<ChatSession> {
+  const pi = await import("@earendil-works/pi-coding-agent");
+  const { session } = await pi.createAgentSession({
+    cwd: o.cwd,
+    agentDir: o.agentDir,
+    sessionManager: pi.SessionManager.inMemory(),
+    tools: chatToolPolicy(),
+    customTools: [
+      {
+        name: UPGRADE_TOOL_NAME,
+        label: "升级为工作循环",
+        description:
+          "当前是只读问答会话，无法修改文件或执行命令。当回答需要修改代码、写文档或跑命令时调用本工具：它会提示用户以 1/2/3/4 前缀（feature/bugfix/research/prd）发起工作循环，并把本会话已即清的上下文带入。不要用它回答纯解释性问题。",
+        parameters: Type.Object({
+          path: Type.Union([Type.Literal("feature"), Type.Literal("bugfix"), Type.Literal("research"), Type.Literal("prd")]),
+          title: Type.String({ description: "≤12 字动宾短语，概括要做的工作" }),
+          reason: Type.String({ description: "为什么只读回答不够——一句话（将展示给用户）" }),
+        }) as never,
+        execute: async (_id, params) => {
+          const p = params as { path: PathId; title: string; reason: string };
+          o.onUpgrade(p);
+          return { content: [{ type: "text", text: "已向用户发出升级提示。请简短告知用户：此请求需要工作循环，已提示其用前缀发起。" }], details: undefined };
+        },
+      },
+    ],
+  });
+  return {
+    prompt: (t) => session.prompt(t),
+    subscribe: (cb) => session.subscribe(cb as never),
+    abort: () => void session.abort(),
+    dispose: () => session.dispose(),
+    activeToolNames: () => session.getActiveToolNames(),
+  };
 }
 
 export interface AcpAgent {
@@ -46,7 +86,7 @@ export async function createAcpApp(deps: AcpDeps = {}): Promise<AcpAgent> {
     resolveProjectRoot: deps.resolveProjectRoot ?? resolveProjectRoot,
     bootstrap: deps.bootstrap ?? bootstrap,
     classify: deps.classify ?? classifyWithModel,
-    chatSession: deps.chatSession ?? (async () => { throw new Error("chat 未接线"); }), // T6 替换为 createPiChatSession
+    chatSession: deps.chatSession ?? createPiChatSession,
     hasCredentials: deps.hasCredentials ?? hasCredentials,
     hasGit: deps.hasGit ?? ((projectRoot: string) => existsSync(join(projectRoot, ".git"))),
     agentDir,
