@@ -1,4 +1,5 @@
-// ACP agent 协议面（契约 29 · T1/T2）：握手/会话/欢迎/无凭证指引/stdout 零写入（T1）；engine.start 接线 + 引擎事件→session/update（T2）——SDK 进程内直连，零模型零凭证。
+// ACP agent 协议面（契约 29 · T1/T2/T3）：握手/会话/欢迎/无凭证指引/stdout 零写入（T1）；engine.start 接线 + 引擎事件→session/update（T2）；
+// 门禁 a/c/r/p 作答、回合挂到下一停点、GATE_MR 批准到 ✔ / reject 终止（T3）——SDK 进程内直连，零模型零凭证。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
@@ -6,9 +7,10 @@ import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } fr
 import { bootstrap } from "../src/engine/bootstrap";
 import { createFsLedger } from "../src/engine/ledger";
 import { isTuiStarted } from "../src/safety";
+import { artifactPreview } from "../src/tui/app";
 import type { RouteRequestClassify } from "../src/acp/acp";
 import type { StepEvent, StepRunner } from "../src/types";
-import { cleanupTestDirs, connectAcp, createScriptedRunner, makeToyRepo, mkd, waitFor, type AcpHarness } from "./acp-harness";
+import { cleanupTestDirs, connectAcp, createScriptedRunner, makeToyRepo, mkd, shCapture, textChunks, waitFor, type AcpHarness } from "./acp-harness";
 
 const isToolCall = (u: SessionUpdate): u is SessionUpdate & { sessionUpdate: "tool_call" } => u.sessionUpdate === "tool_call";
 const isToolUpdate = (u: SessionUpdate): u is SessionUpdate & { sessionUpdate: "tool_call_update" } => u.sessionUpdate === "tool_call_update";
@@ -240,5 +242,135 @@ describe("ACP agent（T2 引擎事件上线程）", () => {
     const idx = (u: SessionUpdate) => h!.updates.indexOf(u);
     expect(idx(edit!)).toBeLessThan(idx(editEnd!));
     expect(idx(bashEnd!)).toBeLessThan(h.updates.findIndex((u) => u.sessionUpdate === "agent_message_chunk" && u.content.type === "text" && u.content.text.includes("GATE_MR")));
+  });
+});
+
+describe("ACP agent（T3 门禁作答到 MR）", () => {
+  const t1 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t1", waive: false, title, reason: "新功能", by: "model" });
+  const t0 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t0", waive: false, title, reason: "微改动", by: "model" });
+  /** 步骤自报用量：run_done 才会带「全程」总账（引擎仅在 result.usage 存在时聚合） */
+  const withUsage = (base: StepRunner): StepRunner => ({
+    ...base,
+    async run(spec, onEvent) {
+      const r = await base.run(spec, onEvent);
+      return r.ok ? { ...r, usage: { input: 1200, output: 300 } } : r;
+    },
+  });
+  /** prompt 一条需求到首个门禁（回合 end_turn + 相位 gate），返回 runId */
+  async function toFirstGate(sessionId: string, text: string): Promise<string> {
+    expect((await h!.promptText(sessionId, text)).stopReason).toBe("end_turn");
+    expect(h!.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
+    const project = h!.agent.sessions.get(sessionId)!.projectRoot;
+    const [run] = await createFsLedger().listRuns(project);
+    return run.id;
+  }
+  const historyOf = (project: string, runId: string): string => readFileSync(join(project, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+  const runJson = (project: string, runId: string): { status: string; currentState: string; budget: Record<string, number> } =>
+    JSON.parse(readFileSync(join(project, ".genpi", "runs", runId, "run.json"), "utf8"));
+  /** 本次回合期间新增的消息 chunk（prompt 应答返回时停点消息必已在 updates 中：先发消息再 end_turn） */
+  const turnText = (before: number): string => textChunks(h!.updates.slice(before));
+
+  it("⑮ GATE_DESIGN prompt「a」：台账 gate_approve；回合保持打开至 GATE_MR 门禁块才 end_turn", async () => {
+    const { project } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t1("加登录页"), bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const runId = await toFirstGate(sessionId, "加登录页");
+    const before = h.updates.length;
+    const r = await h.promptText(sessionId, "a");
+    expect(r.stopReason).toBe("end_turn");
+    const text = turnText(before);
+    expect(text).toContain("✓ PLAN");
+    expect(text).toContain("✓ IMPLEMENT");
+    expect(text).toContain("✓ VERIFY");
+    expect(text).toContain("⏸ GATE GATE_MR"); // 批准后一路跑到 MR 门禁才结算回合
+    expect(historyOf(project, runId)).toContain('"event":"gate_approve"');
+    expect(runJson(project, runId)).toMatchObject({ status: "gate", currentState: "GATE_MR" });
+    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
+  });
+
+  it("⑯ prompt「c 补时区」：回 DESIGN 重跑再到 GATE_DESIGN；history 含 gate_request_changes + 意见；budget 不扣", async () => {
+    const { project } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t1("加登录页"), bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const runId = await toFirstGate(sessionId, "加登录页");
+    const before = h.updates.length;
+    const r = await h.promptText(sessionId, "c 补时区");
+    expect(r.stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain("⏸ GATE GATE_DESIGN"); // 再次停在设计门禁
+    const history = historyOf(project, runId);
+    expect(history).toContain('"event":"gate_request_changes"');
+    expect(history).toContain('"note":"补时区"');
+    expect(history).not.toContain("step_fail"); // 人工反馈≠失败
+    expect(history.match(/"from":"DESIGN","to":"GATE_DESIGN","event":"step_ok"/g)).toHaveLength(2); // DESIGN 真重跑了一次
+    const run = runJson(project, runId);
+    expect(run).toMatchObject({ status: "gate", currentState: "GATE_DESIGN" });
+    for (const v of Object.values(run.budget)) expect(v).toBe(3);
+  });
+
+  it("⑰ prompt「p」：预览消息 = artifactPreview 输出（design.md 头部）；仍处 gate；end_turn", async () => {
+    const { project } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t1("加登录页"), bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const runId = await toFirstGate(sessionId, "加登录页");
+    const before = h.updates.length;
+    const r = await h.promptText(sessionId, "p");
+    expect(r.stopReason).toBe("end_turn");
+    const text = turnText(before);
+    expect(text).toBe(artifactPreview(project, `${runId}/design.md`));
+    expect(text).toContain("# 设计");
+    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
+    expect(runJson(project, runId).status).toBe("gate");
+  });
+
+  it("⑱ prompt「再想想」（非法输入）：a/c/r/p 用法提示；门禁状态不变", async () => {
+    const { project } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t1("加登录页"), bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const runId = await toFirstGate(sessionId, "加登录页");
+    const before = h.updates.length;
+    const r = await h.promptText(sessionId, "再想想");
+    expect(r.stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain("a 批准");
+    expect(runJson(project, runId)).toMatchObject({ status: "gate", currentState: "GATE_DESIGN" });
+    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
+  });
+
+  it("⑲ GATE_MR prompt「a」：push 分支 + ✔ 消息含全程用量；run done；主树零污染", async () => {
+    const { project, bare } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t0("补一个测试"), bootstrap: scripted(withUsage(createScriptedRunner())) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const runId = await toFirstGate(sessionId, "补一个测试");
+    const before = h.updates.length;
+    const r = await h.promptText(sessionId, "a");
+    expect(r.stopReason).toBe("end_turn");
+    const text = turnText(before);
+    expect(text).toContain("✔");
+    expect(text).toContain("全程");
+    expect(runJson(project, runId).status).toBe("done");
+    expect(historyOf(project, runId)).toContain("push_");
+    expect(shCapture("git status --porcelain --untracked-files=no", project).out).toBe(""); // 契约 5
+    expect(shCapture("git branch --list", bare).out).toContain(`feature/${runId}`);
+    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("idle");
+  });
+
+  it("⑳ GATE_MR prompt「r」：人工终止；run rejected；end_turn", async () => {
+    const { project, bare } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t0("补一个测试"), bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const runId = await toFirstGate(sessionId, "补一个测试");
+    const before = h.updates.length;
+    const r = await h.promptText(sessionId, "r");
+    expect(r.stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain("人工终止");
+    expect(runJson(project, runId).status).toBe("rejected");
+    expect(historyOf(project, runId)).toContain('"event":"gate_reject"');
+    expect(shCapture("git branch --list", bare).out).not.toContain(`feature/${runId}`); // 终止不 push
+    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("idle");
   });
 });

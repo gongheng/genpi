@@ -2,13 +2,13 @@
 // 输出「消息 / 工具事件」（SessionUpdate），不碰协议帧。
 // 回合模型：一条 session/prompt = 一个回合，挂到停点（gate_opened / agent_question / run_done / run_stopped）才以 stopReason 结算；
 // 引擎在后台驱动，期间事件持续以 session/update 流出。
-// 接线进度：T1 握手/欢迎/无凭证 → T2 工作路径 engine.start + 引擎事件映射 → T3 门禁作答 → T4 ❓/中断/续跑 → T5 并发护栏 → T6 chat → T7 关闭。
+// 接线进度：T1 握手/欢迎/无凭证 → T2 工作路径 engine.start + 引擎事件映射 → T3 门禁 a/c/r/p 作答 → T4 ❓/中断/续跑 → T5 并发护栏 → T6 chat → T7 关闭。
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import type { Bootstrapped, BootstrapOptions } from "../engine/bootstrap";
 import { GenpiActiveRunError } from "../engine/loop-engine";
 import { isQuestionShaped, parsePrefix, routeRequest } from "../router";
 import { artifactPreview, routeUserInput, splitRoutingBuffer, type InputPhase } from "../tui/app";
-import { fmtRoute } from "../tui/screens";
+import { fmtRoute, gateHint } from "../tui/screens";
 import type { EngineEvent, PathId } from "../types";
 import { createYamlFilter, mapEngineEvent, type MapContext } from "./mapper";
 
@@ -84,6 +84,11 @@ export class Conversation {
       this.say(`genpi 首次使用：数据根在 ${this.deps.agentDir}\n请先配置模型凭证（把 pi 的 auth.json/settings.json 放入上述目录，或运行 pi 并复制其 ~/.pi/agent 配置）。\n详见 README「首次配置」。`);
       return Promise.resolve({ stopReason: "end_turn" });
     }
+    // 门禁期预览命令（与 TUI 同序，先于 routeUserInput：gate 相位的 p 不被当门禁命令）：按需拉取审批对象，不默认刷屏
+    if (this.#phase === "gate" && /^(p|预览|preview)$/i.test(text.trim())) {
+      this.say(this.gatePreview());
+      return Promise.resolve({ stopReason: "end_turn" });
+    }
     const r = routeUserInput(this.#phase, this.currentRunId, text, this.pendingResume !== null, this.chatSticky);
     switch (r.target) {
       case "start":
@@ -96,6 +101,23 @@ export class Conversation {
         this.answerResolver = null;
         return turn;
       }
+      case "gate": {
+        // 回合同样挂到下一停点：approve/request_changes → 引擎续跑到下一门禁或 done；reject → run_done。先注册等待者再放行引擎
+        const turn = this.waitTurn();
+        this.#phase = "run";
+        const runId = this.currentRunId; // gate 相位必随 gate_opened 设置
+        if (runId && r.gateCommand) {
+          void this.#booted.engine.decide(runId, r.gateCommand).catch((e) => {
+            this.say(`⚠ ${String(e)}`);
+            this.#phase = "gate"; // 决策未生效（如 run 已被他处终止）：门禁命令仍可用
+            this.endTurn("end_turn");
+          });
+        } else this.endTurn("end_turn");
+        return turn;
+      }
+      case "gate-hint":
+        this.say(r.hint ?? gateHint()); // 非法输入：用法提示，门禁状态不变
+        return Promise.resolve({ stopReason: "end_turn" });
       case "routing-queue":
         this.routingBuffer.push(text); // 路由完成后注入（不丢字）
         return Promise.resolve({ stopReason: "end_turn" });
@@ -103,7 +125,7 @@ export class Conversation {
         if (this.currentRunId) this.#booted.engine.steer(this.currentRunId, text); // 运行中插话：下一 step 边界注入，立即结束本条
         return Promise.resolve({ stopReason: "end_turn" });
       default:
-        this.say("⚠ 该输入语义尚未接线"); // gate/gate-hint（T3）/resume（T4）/chat-continue（T6）
+        this.say("⚠ 该输入语义尚未接线"); // resume（T4）/chat-continue（T6）
         return Promise.resolve({ stopReason: "end_turn" });
     }
   }
@@ -185,7 +207,7 @@ export class Conversation {
         this.ctx.gateTaught = true; // 首门禁已带 a/c/r/p 教学（mapper 在置位前渲染）
         this.#phase = "gate";
         this.currentRunId = e.runId;
-        this.gatePreview = () => e.preview ?? artifactPreview(this.deps.projectRoot, e.artifactPath); // p 命令按需拉取（T3）
+        this.gatePreview = () => e.preview ?? artifactPreview(this.deps.projectRoot, e.artifactPath); // p 命令按需拉取（MR 用引擎 diff 统计，文件型取头部）
         this.endTurn("end_turn");
         break;
       case "agent_question":
