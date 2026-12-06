@@ -1,5 +1,6 @@
 // ACP agent 协议面（契约 29 · T1/T2/T3/T4）：握手/会话/欢迎/无凭证指引/stdout 零写入（T1）；engine.start 接线 + 引擎事件→session/update（T2）；
-// 门禁 a/c/r/p 作答、回合挂到下一停点、GATE_MR 批准到 ✔ / reject 终止（T3）；❓ 作答、cancel 四相位、「继续」续跑、/genpi-stop、/genpi log（T4）
+// 门禁 a/c/r/p 作答、回合挂到下一停点、GATE_MR 批准到 ✔ / reject 终止（T3）；❓ 作答、cancel 四相位、「继续」续跑、/genpi-stop、/genpi log（T4）；
+// 回合打开期输入护栏：run 期 prompt=steering 立即 end_turn、routing 期入队、新需求优先跨进程自动搁置、GenpiActiveRunError 提示（T5）
 // ——SDK 进程内直连，零模型零凭证。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -558,5 +559,112 @@ describe("ACP agent（T4 提问/中断/续跑/废弃/日志）", () => {
     expect(classifyCalls).toBe(1);
     expect(turnText(before2)).not.toContain(`恢复运行 ${runId}`);
     expect((await createFsLedger().listRuns(project)).length).toBeGreaterThan(1);
+  });
+});
+
+describe("ACP agent（T5 回合打开期间的输入与并发护栏）", () => {
+  const t1 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t1", waive: false, title, reason: "新功能", by: "model" });
+  const t0 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t0", waive: false, title, reason: "微改动", by: "model" });
+  const turnText = (before: number): string => textChunks(h!.updates.slice(before));
+  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation.phase;
+  /** .genpi/runs 下的 run 目录（active.lock 是文件不计） */
+  const runDirs = (project: string): string[] =>
+    readdirSync(join(project, ".genpi", "runs"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  /** 回合打开期的输入必须立即结算（Zed「Send Now」不得挂到停点）：100ms 内未返回即判失败 */
+  const within100ms = <T,>(p: Promise<T>, what: string): Promise<T> =>
+    Promise.race([p, new Promise<never>((_, rej) => setTimeout(() => rej(new Error(`${what}：未立即 end_turn`)), 100))]);
+
+  it("㉘ run 回合打开期收到新 prompt：作为 steering 注入并立即 end_turn（不并发第二 run）；下一 step 边界（VERIFY）指令携带；仅 1 个 run", async () => {
+    const { project } = makeToyRepo();
+    const runner = createScriptedRunner({ hangAt: "IMPLEMENT" });
+    h = await connectAcp({ home: mkd("home"), classify: t0("补一个测试"), bootstrap: scripted(runner) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const a = h.promptText(sessionId, "补一个测试");
+    await waitFor(() => runner.calls.some((c) => c.state === "IMPLEMENT"));
+    expect(phaseOf(sessionId)).toBe("run");
+    const before = h.updates.length;
+    const b = await within100ms(h.promptText(sessionId, "顺便加注释"), "steering");
+    expect(b.stopReason).toBe("end_turn");
+    expect(turnText(before)).not.toContain("路线"); // 不是第二条需求：无路线消息、不建第二个 run
+    runner.release();
+    expect((await a).stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain("⏸ GATE GATE_MR");
+    const verify = runner.calls.find((c) => c.state === "VERIFY");
+    expect(verify?.instruction).toContain("顺便加注释"); // 契约 13：steering 在下一 step 边界前置注入
+    expect(runDirs(project)).toHaveLength(1);
+    expect(phaseOf(sessionId)).toBe("gate");
+  });
+
+  it("㉙ routing 期收到新 prompt：入路由缓冲并立即 end_turn（「已记录」提示）；路由完成后首步指令携带；不丢字、不建第二个 run", async () => {
+    const { project } = makeToyRepo();
+    const runner = createScriptedRunner();
+    let release!: () => void;
+    let classifyCalls = 0;
+    const classify: RouteRequestClassify = async () => {
+      classifyCalls++;
+      await new Promise<void>((r) => (release = r));
+      return { path: "feature", tier: "t1", waive: false, title: "加登录页", reason: "新功能", by: "model" };
+    };
+    h = await connectAcp({ home: mkd("home"), classify, bootstrap: scripted(runner) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const a = h.promptText(sessionId, "加登录页");
+    await waitFor(() => classifyCalls === 1);
+    expect(phaseOf(sessionId)).toBe("routing");
+    const before = h.updates.length;
+    const b = await within100ms(h.promptText(sessionId, "加注释"), "routing 期输入");
+    expect(b.stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain("已记录");
+    release();
+    expect((await a).stopReason).toBe("end_turn");
+    expect(turnText(before)).toContain("⏸ GATE GATE_DESIGN");
+    expect(runner.calls[0].instruction).toContain("加注释"); // 首步（CLARIFY）指令即携带路由期输入
+    expect(classifyCalls).toBe(1); // 入队项随当前路由结果走，不重新路由
+    expect(runDirs(project)).toHaveLength(1);
+  });
+
+  it("㉚ 新需求优先跨进程：另一引擎实例在同项目的活跃 run 被自动搁置（stopped，台账保留）；新 run 到 GATE_DESIGN；共 2 个 run", async () => {
+    const { project } = makeToyRepo();
+    const home = mkd("home");
+    // 预置：另一引擎实例（模拟 TUI 进程）在同一项目起 feature——feature 链先过 GATE_DESIGN，start 在门禁处返回（status gate，死等 decide）
+    const { engine: engine2 } = bootstrap({ projectRoot: project, home, runner: createScriptedRunner(), ask: async () => "好" });
+    const oldRunId = await engine2.start("feature", "旧需求"); // 已占位且停在设计门禁
+    h = await connectAcp({ home, classify: t1("加登录页"), bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    await h.waitFor(() => h!.textChunks().includes("⏸ 有未完成循环")); // 欢迎期：另一实例的活跃 run 被识别为可续跑
+    expect((await h.promptText(sessionId, "加登录页")).stopReason).toBe("end_turn");
+    const text = h.textChunks();
+    expect(text).toContain("⏹ 新需求优先，自动搁置（台账已存，可「继续」续跑）");
+    expect(text).toContain("⏸ GATE GATE_DESIGN");
+    const runs = await createFsLedger().listRuns(project);
+    expect(runs).toHaveLength(2);
+    expect(runs.find((r) => r.id === oldRunId)).toMatchObject({ status: "stopped", currentState: "GATE_DESIGN" });
+    expect(readFileSync(join(project, ".genpi", "runs", oldRunId, "phase-history.jsonl"), "utf8")).toContain('"event":"stopped","note":"新需求优先，自动搁置"');
+    expect(phaseOf(sessionId)).toBe("gate");
+  });
+
+  it("㉛ 单活跃占位被他进程持有（不可接管）：GenpiActiveRunError → 「已有活跃 run」+ 出路提示 + end_turn，请求不 reject、不驱动步骤", async () => {
+    const { project } = makeToyRepo();
+    const runner = createScriptedRunner();
+    const held = (o: Parameters<typeof bootstrap>[0]) => {
+      const b = bootstrap({ ...o, runner });
+      b.ledger.tryAcquireActive = async () => "20260101-feature-other"; // 占位指向他人且仍 active：引擎把本 run 置 stopped 后抛 GenpiActiveRunError
+      return b;
+    };
+    h = await connectAcp({ home: mkd("home"), classify: t1("加登录页"), bootstrap: held });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const r = await h.promptText(sessionId, "加登录页");
+    expect(r.stopReason).toBe("end_turn");
+    const text = h.textChunks();
+    expect(text).toContain("⚠ 已有活跃 run: 20260101-feature-other");
+    expect(text).toContain("在它完成后另起需求");
+    expect(runner.calls).toHaveLength(0);
+    expect(phaseOf(sessionId)).toBe("idle");
+    const runs = await createFsLedger().listRuns(project);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].status).toBe("stopped"); // 竞态败者留 resume 出路，不留 active 孤儿
   });
 });

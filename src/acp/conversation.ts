@@ -147,7 +147,8 @@ export class Conversation {
         this.say(r.hint ?? gateHint()); // 非法输入：用法提示，门禁状态不变
         return { stopReason: "end_turn" };
       case "routing-queue":
-        this.routingBuffer.push(trimmed); // 路由完成后注入（不丢字）
+        this.routingBuffer.push(trimmed); // 路由完成后注入（不丢字）；TUI 的 notify 提示在此为消息
+        this.say("已记录，路由完成后注入");
         return { stopReason: "end_turn" };
       case "steer":
         if (this.currentRunId) this.#booted.engine.steer(this.currentRunId, trimmed); // 运行中插话：下一 step 边界注入，立即结束本条
@@ -218,8 +219,8 @@ export class Conversation {
         },
       );
     })().catch((e) => {
-      // 与 TUI 同款自报：单活跃占位被他人持有 → 提示出路；其余异常原样上屏。相位回 idle，回合结束
-      this.say(`⚠ ${e instanceof GenpiActiveRunError ? `${e.message}；回「继续」可续跑它，或换目录` : String(e)}`);
+      // 与 TUI 同款自报：单活跃占位被他进程持有（且仍 active、不可接管）→ 提示出路；其余异常原样上屏。相位回 idle，回合结束
+      this.say(`⚠ ${e instanceof GenpiActiveRunError ? `${e.message}——可回「继续」续跑它，或在它完成后另起需求` : String(e)}`);
       this.currentRunId = null;
       this.#phase = "idle";
       this.endTurn("end_turn");
