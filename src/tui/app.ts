@@ -11,6 +11,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { EngineEvent, GateDecision, PathId, StepRunner } from "../types";
 import { applyDataRoot } from "../config";
+import { markTuiStarted } from "../safety";
 import { bootstrap } from "../engine/bootstrap";
 import { fmtUsage } from "../engine/loop-engine";
 import { UPGRADE_TOOL_NAME, chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
@@ -751,6 +752,9 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     sessionManager: pi.SessionManager.create(opts.projectRoot, join(agentDir, "sessions")),
   });
   const mode = new pi.InteractiveMode(runtime, {});
+  // 进程安全层 ②：自此 pi 接管终端（备用屏幕/鼠标/kitty），退出兜底才发恢复序列。
+  // 必须紧贴 mode.run()：此前任何失败都不得触发 ?1049l（未配对时 Ghostty 会擦掉当前屏幕）
+  markTuiStarted();
   await mode.run();
   await runtime.dispose();
   return 0;

@@ -94,7 +94,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 隔离分支上实施，主工作树零
 
 **崩溃取证**：`~/.genpi/logs/crash-*.log`（uncaught/unhandled 落盘 argv + 调用栈）。V8 OOM abort（`FatalProcessOutOfMemory`）不可捕获——此时查 macOS 崩溃报告（`~/Library/Logs/DiagnosticReports/`）与终端里的 FATAL 文本。
 
-**敲 genpi 后「清屏」就回提示符、看不到任何报错**：TUI 退出时会恢复备用屏幕，此前若报错在恢复前打印会随备用屏幕一起消失（已修：bin 所有退出路径先恢复终端再打印，uncaughtException 也会把调用栈打到终端）。仍无报错时看 `~/.genpi/logs/crash-*.log` 与 `~/.genpi/crashes.json`（pi 内部致命错误），或 `PI_TUI_WRITE_LOG=~/genpi-tui-logs genpi` 抓 TUI 全部写出。
+**敲 genpi 后「清屏」就回提示符、看不到任何报错 / `genpi --help` 一闪即逝**：两个根因，均已修。① 12月2日的 exit 兜底曾无条件发 `?1049l`（离开备用屏幕）——未配对的 `?1049l` 在 Ghostty 会擦掉当前屏幕，连 `--help` 的帮助文本都会消失；现在只有 TUI 接管过终端（`runTui` 交给 pi 前 `markTuiStarted`）才发恢复序列。② TUI 内报错若在恢复前打印会随备用屏幕一起消失；现在所有退出路径先恢复终端再打印，uncaughtException 也会把调用栈打到终端。仍无报错时看 `~/.genpi/logs/crash-*.log` 与 `~/.genpi/crashes.json`（pi 内部致命错误），或 `PI_TUI_WRITE_LOG=~/genpi-tui-logs genpi` 抓 TUI 全部写出。
 
 **启动后停在「Welcome back! Press any key to continue (30s)」框**：这是 pi 的启动横幅（30 秒倒计时），按任意键进入。注意 Ctrl+C ×2 / Ctrl+D 会直接退出——屏幕恢复后看起来就像「只清了屏」。
 

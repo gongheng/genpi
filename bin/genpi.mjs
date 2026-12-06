@@ -10,7 +10,8 @@ import { fileURLToPath } from "node:url";
 // ① 崩溃可观测性：uncaught/unhandled 落盘 ~/.genpi/logs/crash-*.log（argv + stack）——
 //    当晚两次 V8 OOM abort 只留下 .ips 无 JS 栈，此后再发即有证据。
 // ② 终端模式恢复：鼠标追踪（?1003h 任意移动上报）/kitty 键盘/备用屏幕残留是
-//    「崩溃后满屏乱码、终端不可用」的直接来源；序列幂等，仅 TTY 发送（管道不污染）。
+//    「崩溃后满屏乱码、终端不可用」的直接来源；序列幂等，仅 TTY 且 TUI 接管过终端时发送
+//    （管道不污染；未配对的 ?1049l 在 Ghostty 会擦掉当前屏幕——genpi --help 曾因此一闪即逝）。
 // ③ 后代兜底清理：pi-lens 的 LSP 链（typescript-language-server + tsserver，~900MB）
 //    非优雅退出时孤儿化（实测 SIGKILL 后 10 分钟仍存活，连续崩溃逐次堆积）；递归含孙辈。
 // ④ 致命错误可见性（2026-12-06 复盘）：所有「打印报错后退出」的路径必须先恢复终端再打印——
@@ -18,10 +19,10 @@ import { fileURLToPath } from "node:url";
 // 退出统一兜底覆盖：正常退出 / process.exit / SIGTERM(pi 优雅处理后) / uncaughtException。
 // 注：SIGTERM/SIGHUP 由 pi 自带优雅处理（含扩展 dispose），此处不抢占；V8 abort 无钩子可跑，
 // 是唯一残留缺口（文档化于 README 故障排查）。
-import { crashLog, killDescendants, restoreTerminal, restoreThenReport } from "../dist/safety.js";
+import { crashLog, killDescendants, restoreTerminalIfNeeded, restoreThenReport } from "../dist/safety.js";
 
 process.on("exit", () => {
-  restoreTerminal();
+  restoreTerminalIfNeeded(); // 仅 TUI 接管过终端才发（runTui 在交给 pi 前 markTuiStarted）
   killDescendants(process.pid);
 });
 process.on("uncaughtException", (err) => {

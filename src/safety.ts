@@ -55,6 +55,8 @@ export const TERMINAL_RESTORE_SEQUENCE =
 export interface RestoreTerminalDeps {
   isTTY?: boolean;
   write?: (s: string) => void;
+  /** 覆盖「TUI 已接管终端」判定（测试用）；缺省读进程级标记 isTuiStarted()。 */
+  tuiStarted?: boolean;
 }
 
 /**
@@ -75,6 +77,37 @@ export function restoreTerminal(deps: RestoreTerminalDeps = {}): boolean {
   }
 }
 
+/** 「TUI 已接管终端」进程级标记。经 globalThis 共享：tsup 多入口下 cli.js 与 safety.js 可能各持一份模块实例，模块级变量不互通。 */
+const TUI_STARTED = Symbol.for("genpi.tuiStarted");
+
+/**
+ * 由 runTui 在把终端交给 pi（InteractiveMode.run）之前标记——自此退出兜底才发恢复序列。
+ * 必须尽量晚：此前任何失败（import/装配/凭证）都不得触发 ?1049l。
+ */
+export function markTuiStarted(): void {
+  (globalThis as Record<symbol, unknown>)[TUI_STARTED] = true;
+}
+
+/** 测试隔离用：清除标记。生产代码不调用。 */
+export function resetTuiStarted(): void {
+  (globalThis as Record<symbol, unknown>)[TUI_STARTED] = false;
+}
+
+/** TUI 是否接管过终端（备用屏幕/鼠标/kitty 等模式已被改变）。 */
+export function isTuiStarted(): boolean {
+  return (globalThis as Record<symbol, unknown>)[TUI_STARTED] === true;
+}
+
+/**
+ * ②' exit 兜底 / 错误报告专用：仅当 TUI 接管过终端才发恢复序列，否则 no-op。
+ * 未配对的 ?1049l（从未 ?1049h）在 Ghostty 上会把当前屏幕擦掉——`genpi --help` 的帮助文本
+ * 因此一闪即逝（2026-12-06 实测：帮助文本后跟 9 个转义序列，含 ?1049l）。
+ * --version/--help/clean/list/install 与 TUI 启动前的任何报错都不得发恢复序列。
+ */
+export function restoreTerminalIfNeeded(deps: RestoreTerminalDeps = {}): boolean {
+  return (deps.tuiStarted ?? isTuiStarted()) ? restoreTerminal(deps) : false;
+}
+
 /** restoreThenReport 依赖注入面（测试用）。 */
 export interface RestoreThenReportDeps extends RestoreTerminalDeps {
   report?: (text: string) => void;
@@ -84,11 +117,12 @@ export interface RestoreThenReportDeps extends RestoreTerminalDeps {
  * ④ 致命错误可见性：先恢复终端，再打印报错——顺序不可反。
  * TUI 已进入备用屏幕（?1049h）时若先打印再恢复，报错画在备用屏幕里，随后 ?1049l 一发就随备用屏幕
  * 一起消失——用户只看到「清屏后回到提示符」，不知道 genpi 为何退出（2026-12-06 复盘）。
- * 非 TTY 下 restoreTerminal 为 no-op，只剩打印。默认 reporter 直写 fd 2（同步，process.exit 不截断），
- * fd 2 不可用时退回 console.error；report 抛错不向上冒泡（退出路径不许再炸）。返回是否发送了恢复序列。
+ * 恢复走 restoreTerminalIfNeeded：非 TTY 或 TUI 未接管时为 no-op，只剩打印（未配对的 ?1049l 会擦屏）。
+ * 默认 reporter 直写 fd 2（同步，process.exit 不截断），fd 2 不可用时退回 console.error；
+ * report 抛错不向上冒泡（退出路径不许再炸）。返回是否发送了恢复序列。
  */
 export function restoreThenReport(text: string, deps: RestoreThenReportDeps = {}): boolean {
-  const restored = restoreTerminal(deps);
+  const restored = restoreTerminalIfNeeded(deps);
   try {
     (deps.report ??
       ((t) => {
