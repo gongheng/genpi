@@ -1,12 +1,19 @@
-// ACP agent 协议面（契约 29 · T1）：握手/会话/欢迎/无凭证指引/仅路由不启动引擎/stdout 零写入——SDK 进程内直连，零模型零凭证。
+// ACP agent 协议面（契约 29 · T1/T2）：握手/会话/欢迎/无凭证指引/stdout 零写入（T1）；engine.start 接线 + 引擎事件→session/update（T2）——SDK 进程内直连，零模型零凭证。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { bootstrap } from "../src/engine/bootstrap";
 import { createFsLedger } from "../src/engine/ledger";
 import { isTuiStarted } from "../src/safety";
 import type { RouteRequestClassify } from "../src/acp/acp";
+import type { StepEvent, StepRunner } from "../src/types";
 import { cleanupTestDirs, connectAcp, createScriptedRunner, makeToyRepo, mkd, waitFor, type AcpHarness } from "./acp-harness";
+
+const isToolCall = (u: SessionUpdate): u is SessionUpdate & { sessionUpdate: "tool_call" } => u.sessionUpdate === "tool_call";
+const isToolUpdate = (u: SessionUpdate): u is SessionUpdate & { sessionUpdate: "tool_call_update" } => u.sessionUpdate === "tool_call_update";
+/** 注入脚本化 runner 的 bootstrap：工作路径用例零模型零凭证（真写文件/真跑命令/真提交） */
+const scripted = (runner: StepRunner) => (o: Parameters<typeof bootstrap>[0]) => bootstrap({ ...o, runner });
 
 let h: AcpHarness | null = null;
 let stdoutSpy: MockInstance<typeof process.stdout.write>;
@@ -80,10 +87,10 @@ describe("ACP agent（T1 握手建会话）", () => {
     expect(await createFsLedger().listRuns(project)).toHaveLength(0);
   });
 
-  it("⑥ 工作路径：仅路由不启动引擎——路线消息 + session_info_update + routing.jsonl 1 行；不建 run", async () => {
+  it("⑥ 工作路径：路线消息 + session_info_update + routing.jsonl 恰 1 行（路由决策入史；引擎接线见 T2 ⑪）", async () => {
     const { project } = makeToyRepo();
     const classify: RouteRequestClassify = async () => ({ path: "feature", tier: "t1", waive: false, title: "加登录页", reason: "新功能", by: "model" });
-    h = await connectAcp({ home: mkd("home"), classify });
+    h = await connectAcp({ home: mkd("home"), classify, bootstrap: (o) => bootstrap({ ...o, runner: createScriptedRunner() }) });
     await h.initialize();
     const { sessionId } = await h.newSession(project);
     const r = await h.promptText(sessionId, "加登录页");
@@ -99,14 +106,13 @@ describe("ACP agent（T1 握手建会话）", () => {
     const lines = readFileSync(routingPath, "utf8").trim().split("\n");
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('"path":"feature"');
-    expect(existsSync(join(project, ".genpi", "runs"))).toBe(false);
   });
 
-  it("⑦ session/load：已知 id → {} + 摘要；未知 id（线程重开）→ {} + 摘要，随后 prompt 正常", async () => {
+  it("⑦ session/load：已知 id → {} + 摘要；未知 id（线程重开）→ {} + 摘要，随后 prompt 正常跑到门禁", async () => {
+    const { project } = makeToyRepo();
     const classify: RouteRequestClassify = async () => ({ path: "feature", tier: "t1", waive: false, title: "加登录页", reason: "新功能", by: "model" });
-    h = await connectAcp({ home: mkd("home"), classify });
+    h = await connectAcp({ home: mkd("home"), classify, bootstrap: scripted(createScriptedRunner()) });
     await h.initialize();
-    const project = mkd("proj");
     const { sessionId } = await h.newSession(project);
     expect(await h.clientConn.agent.request("session/load", { sessionId, cwd: project, mcpServers: [] })).toEqual({});
     await h.waitFor(() => h!.textChunks().includes("可续跑"));
@@ -116,6 +122,7 @@ describe("ACP agent（T1 握手建会话）", () => {
     expect(h.updates.slice(before).some((u) => u.sessionUpdate === "available_commands_update")).toBe(true);
     const r = await h.promptText("genpi-restart-1", "加登录页");
     expect(r.stopReason).toBe("end_turn");
+    expect(h.textChunks()).toContain("GATE_DESIGN");
   });
 
   it("⑧ idle 时 session/cancel 不抛且无 update；prompt 未知 sessionId → -32002", async () => {
@@ -144,5 +151,94 @@ describe("ACP agent（T1 握手建会话）", () => {
     await h.clientConn.closed;
     expect(isTuiStarted()).toBe(false);
     h = null; // 已关
+  });
+});
+
+describe("ACP agent（T2 引擎事件上线程）", () => {
+  const t1 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t1", waive: false, title, reason: "新功能", by: "model" });
+  const t0 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t0", waive: false, title, reason: "微改动", by: "model" });
+
+  it("⑪ 工作路径 t1「加登录页」：engine.start 接线——思考流出、步摘要 ✓ CLARIFY/✓ DESIGN，到 GATE_DESIGN 门禁块才 end_turn", async () => {
+    const { project } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t1("加登录页"), bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const r = await h.promptText(sessionId, "加登录页");
+    expect(r.stopReason).toBe("end_turn");
+    expect(h.updates.some((u) => u.sessionUpdate === "agent_thought_chunk")).toBe(true);
+    const text = h.textChunks();
+    expect(text).toContain("路线 feature");
+    expect(text).toContain("✓ CLARIFY");
+    expect(text).toContain("✓ DESIGN");
+    expect(text).toContain("⏸ GATE GATE_DESIGN");
+    expect(text).toContain("design.md");
+    expect(text).not.toMatch(/\x1b/);
+    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
+    const runs = await createFsLedger().listRuns(project);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ status: "gate", currentState: "GATE_DESIGN", tier: "t1", title: "加登录页" });
+  });
+
+  it("⑫ t0「补一个测试」：短链 IMPLEMENT→VERIFY 到 GATE_MR 门禁块 end_turn；run.json tier=t0", async () => {
+    const { project } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t0("补一个测试"), bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const r = await h.promptText(sessionId, "补一个测试");
+    expect(r.stopReason).toBe("end_turn");
+    const text = h.textChunks();
+    expect(text).toContain("GATE_MR");
+    expect(text).not.toContain("GATE_DESIGN"); // 短链无设计门禁
+    expect(text).toContain("✓ VERIFY");
+    const runs = await createFsLedger().listRuns(project);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ tier: "t0", status: "gate", currentState: "GATE_MR" });
+  });
+
+  it("⑬ 流式叙事的结尾 yaml 结果块不入消息流：「结果」可见、「```yaml」不可见", async () => {
+    const { project } = makeToyRepo();
+    const base = createScriptedRunner();
+    const runner: StepRunner = {
+      ...base,
+      async run(spec, onEvent) {
+        return base.run(spec, (e: StepEvent) => onEvent(e.type === "text" ? { type: "text", delta: "结果\n```yaml\nok: true\n```" } : e));
+      },
+    };
+    const classify: RouteRequestClassify = async () => ({ path: "research", tier: "t1", waive: false, title: "看看现状", reason: "调研", by: "model" });
+    h = await connectAcp({ home: mkd("home"), classify, bootstrap: scripted(runner) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const r = await h.promptText(sessionId, "看看现状");
+    expect(r.stopReason).toBe("end_turn");
+    const text = h.textChunks();
+    expect(text).toContain("结果");
+    expect(text).not.toContain("```yaml");
+    expect(text).not.toContain("ok: true");
+    expect(text).toContain("✔ 完成");
+  });
+
+  it("⑭ IMPLEMENT 工具事件→tool_call/tool_call_update：edit 的 locations 为 worktree 绝对路径与显示 diff；bash 内容含真实输出", async () => {
+    const { project } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t0("补一个测试"), bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    expect((await h.promptText(sessionId, "补一个测试")).stopReason).toBe("end_turn");
+    const [run] = await createFsLedger().listRuns(project);
+    const calls = h.updates.filter(isToolCall);
+    const edit = calls.find((u) => u.name === "edit");
+    expect(edit).toMatchObject({ sessionUpdate: "tool_call", toolCallId: "IMPLEMENT:c1", kind: "edit", status: "in_progress", title: "test.js" });
+    expect(edit?.locations).toEqual([{ path: join(project, ".worktrees", run.id, "test.js") }]);
+    const bash = calls.find((u) => u.name === "bash");
+    expect(bash).toMatchObject({ sessionUpdate: "tool_call", toolCallId: "IMPLEMENT:c2", kind: "execute", title: "$ node test.js" });
+    const updates = h.updates.filter(isToolUpdate);
+    const editEnd = updates.find((u) => u.toolCallId === "IMPLEMENT:c1");
+    expect(editEnd).toMatchObject({ status: "completed", content: [{ type: "content", content: { type: "text", text: "+console.log('pass')" } }] });
+    const bashEnd = updates.find((u) => u.toolCallId === "IMPLEMENT:c2");
+    expect(bashEnd?.status).toBe("completed");
+    expect(bashEnd?.content?.[0]).toMatchObject({ type: "content", content: { type: "text", text: "pass" } });
+    // 工具开始先于结束、且都在门禁块之前（事件序即帧序）
+    const idx = (u: SessionUpdate) => h!.updates.indexOf(u);
+    expect(idx(edit!)).toBeLessThan(idx(editEnd!));
+    expect(idx(bashEnd!)).toBeLessThan(h.updates.findIndex((u) => u.sessionUpdate === "agent_message_chunk" && u.content.type === "text" && u.content.text.includes("GATE_MR")));
   });
 });

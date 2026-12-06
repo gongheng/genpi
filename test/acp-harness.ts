@@ -7,7 +7,7 @@ import { join } from "node:path";
 import * as acp from "@agentclientprotocol/sdk";
 import { createAcpApp, type AcpAgent, type AcpDeps } from "../src/acp/acp";
 import type { ChatSession, ChatSessionFactory } from "../src/acp/conversation";
-import type { PathId, StepEvent, StepResult, StepRunner, StepSpec, StateId } from "../src/types";
+import type { PathId, StepResult, StepRunner, StepSpec, StateId } from "../src/types";
 
 // ---- 临时目录（测试结束统一回收；git worktree 需先 prune） ----
 const dirs: string[] = [];
@@ -58,12 +58,9 @@ export function makeToyRepo(): { project: string; bare: string } {
 
 const ok = (artifacts: string[] = []): StepResult => ({ ok: true, summary: "完成", artifacts, evidence: [] });
 
-/** T2 才给 StepEvent 增 tool_start/tool_end 变体（types.ts）；此处先以 casting 发出——引擎 T1 走 default 忽略。 */
-const asStepEvent = (e: unknown): StepEvent => e as StepEvent;
-
 /**
  * 脚本化 runner（守纪 agent）：真写文件/真跑命令/真提交。每步 thinking「思考中」+ text「[STATE] 完成」；
- * IMPLEMENT 额外两对 tool_start/tool_end（edit / bash）；`hangAt` 命中的状态发「处理中」后挂起直到 abort()
+ * IMPLEMENT 额外两对 tool_start/tool_end（edit / bash；契约 29 工具卡事件）；`hangAt` 命中的状态发「处理中」后挂起直到 abort()
  * （返回 aborted）或 release()（放行走正常路径）；`question:true` 时 CLARIFY 发 question「要手机号登录吗？」。
  */
 export function createScriptedRunner(opts: { hangAt?: StateId; question?: boolean } = {}): StepRunner & { calls: StepSpec[]; release(): void } {
@@ -99,20 +96,18 @@ export function createScriptedRunner(opts: { hangAt?: StateId; question?: boolea
           writeFileSync(join(runDir, "tasks.md"), "# 任务\n- [ ] T1 修好测试（test.js；验收：node test.js）\n");
           return ok(["tasks.md"]);
         case "IMPLEMENT": {
-          onEvent(asStepEvent({ type: "tool_start", id: "c1", name: "edit", args: { path: "test.js" } }));
-          onEvent(asStepEvent({ type: "tool_end", id: "c1", name: "edit", isError: false, result: { details: { diff: "+console.log('pass')" } } }));
+          onEvent({ type: "tool_start", id: "c1", name: "edit", args: { path: "test.js" } });
+          onEvent({ type: "tool_end", id: "c1", name: "edit", isError: false, result: { details: { diff: "+console.log('pass')" } } });
           writeFileSync(join(spec.workingDir, "test.js"), "console.log('pass');\n");
-          onEvent(asStepEvent({ type: "tool_start", id: "c2", name: "bash", args: { command: "node test.js" } }));
+          onEvent({ type: "tool_start", id: "c2", name: "bash", args: { command: "node test.js" } });
           const r = shCapture("node test.js", spec.workingDir);
-          onEvent(
-            asStepEvent({
-              type: "tool_end",
-              id: "c2",
-              name: "bash",
-              isError: r.code !== 0,
-              result: { content: [{ type: "text", text: r.out.trim() || "pass" }], structuredContent: { exit_code: r.code, output: r.out.trim() || "pass" } },
-            }),
-          );
+          onEvent({
+            type: "tool_end",
+            id: "c2",
+            name: "bash",
+            isError: r.code !== 0,
+            result: { content: [{ type: "text", text: r.out.trim() || "pass" }], structuredContent: { exit_code: r.code, output: r.out.trim() || "pass" } },
+          });
           sh(`git add -A && git commit -m "feat(test): 修复断言"`, spec.workingDir);
           return ok([]);
         }

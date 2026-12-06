@@ -639,6 +639,8 @@ export class LoopEngine {
         else if (e.type === "text") this.#emit({ type: "step_stream", runId, delta: e.delta });
         else if (e.type === "thinking") this.#emit({ type: "step_thinking", runId, delta: e.delta });
         else if (e.type === "tool") this.#emit({ type: "step_tool", runId, name: e.name, detail: e.detail });
+        else if (e.type === "tool_start") this.#emit({ type: "step_tool_start", runId, state, id: e.id, name: e.name, args: e.args, workingDir: spec.workingDir }); // 契约 29：加法事件（TUI 不消费）
+        else if (e.type === "tool_end") this.#emit({ type: "step_tool_end", runId, state, id: e.id, name: e.name, isError: e.isError, result: e.result });
       });
       // 审计索引：每轮 pi 会话 id 暂存（去重，成败均收；Q&A 多轮=多会话）——不在此写台账（单写者原则：
       // drive 层是 run.json 唯一写者，否则与 stop()/budget 写入交错会把 stopped 覆盖回 active）

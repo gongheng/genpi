@@ -51,11 +51,14 @@ export interface StepResult {
   sessionId?: string;
 }
 
+/** 步骤事件（StepRunner → 引擎）。tool_start/tool_end（契约 29）：每次工具执行的开始/结束，供 ACP 映射 tool_call/tool_call_update；TUI 不消费。 */
 export type StepEvent =
   | { type: "text"; delta: string }
   | { type: "thinking"; delta: string }
   | { type: "tool"; name: string; detail: string }
-  | { type: "question"; text: string };
+  | { type: "question"; text: string }
+  | { type: "tool_start"; id: string; name: string; args: unknown }
+  | { type: "tool_end"; id: string; name: string; isError: boolean; result: unknown };
 
 export interface StepRunner {
   run(spec: StepSpec, onEvent: (e: StepEvent) => void): Promise<StepResult>;
@@ -70,6 +73,9 @@ export type EngineEvent =
   | { type: "step_stream"; runId: RunId; delta: string }
   | { type: "step_thinking"; runId: RunId; delta: string }
   | { type: "step_tool"; runId: RunId; name: string; detail: string }
+  /** 工具执行开始/结束（契约 29 加法事件；既有 step_tool 摘要原样保留，TUI switch 走 default 忽略） */
+  | { type: "step_tool_start"; runId: RunId; state: StateId; id: string; name: string; args: unknown; /** 步骤工作目录（worktree）：相对路径解析为绝对 locations 用 */ workingDir: string }
+  | { type: "step_tool_end"; runId: RunId; state: StateId; id: string; name: string; isError: boolean; result: unknown }
   | { type: "agent_question"; runId: RunId; text: string }
   | { type: "step_finished"; runId: RunId; state: StateId; ok: boolean; /** 步末摘要（T26 聊天流一行化）；aborted 步无摘要由 run_stopped 报 */ summary?: string; aborted?: boolean; /** 本步落盘产物（T34：聊天摘要指路用） */ artifacts?: string[]; /** 本步 token 用量（T38/D6） */ usage?: { input: number; output: number } }
   | { type: "gate_opened"; runId: RunId; gate: StateId; artifactPath: string; /** 门禁审批对象预览（GATE_MR 为变更摘要；文件型门禁缺省由 TUI 读文件） */ preview?: string }

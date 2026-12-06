@@ -142,6 +142,33 @@ export function splitRoutingBuffer(buffered: string[]): { plain: string[]; rerou
   };
 }
 
+/** 审批对象元信息：文件行数（不存在 / MR 返回空）。模块级（TUI 与 ACP mapper 的门禁块共用，行为不变）。 */
+export function gateMetaNote(projectRoot: string, path: string): string {
+  if (path.startsWith("MR")) return "";
+  try {
+    const abs = path.startsWith("/") ? path : join(projectRoot, ".genpi", "runs", path);
+    if (existsSync(abs)) return `（${readFileSync(abs, "utf8").split("\n").length} 行）`;
+  } catch {
+    /* 元信息失败不影响门禁 */
+  }
+  return "";
+}
+
+/** 门禁预览文本（p 命令按需拉取；文件型门禁读头部 12 行）。模块级（TUI 与 ACP 共用，行为不变）。 */
+export function artifactPreview(projectRoot: string, path: string): string {
+  try {
+    const abs = path.startsWith("/") ? path : join(projectRoot, ".genpi", "runs", path);
+    if (existsSync(abs)) {
+      const lines = readFileSync(abs, "utf8").split("\n");
+      const head = lines.slice(0, 12).join("\n");
+      return lines.length > 12 ? `${head}\n…（全文 ${lines.length} 行：${abs}）` : head;
+    }
+  } catch {
+    /* 预览失败不阻塞审批 */
+  }
+  return `（产物预览不可用，路径：${path}）`;
+}
+
 // ---------- 运行时桥（genpi 引擎 ↔ pi TUI） ----------
 
 export interface RunTuiOptions {
@@ -354,23 +381,11 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   function handleGate(gate: string, artifactPath: string, preview?: string): void {
     phase = "gate";
     status(`${currentPath} · ${gate} · 等待审批`);
-    gatePreviewText = () => preview ?? artifactPreview(artifactPath);
-    const meta = gateMetaNote(artifactPath);
+    gatePreviewText = () => preview ?? artifactPreview(opts.projectRoot, artifactPath);
+    const meta = gateMetaNote(opts.projectRoot, artifactPath);
     // 不倒产物正文（防刷屏）；预览由 p 拉取；首门禁两行含教学，后续一行（T26）
     say(renderGateBlock({ gate, artifact: `${artifactPath}${meta}` }, !gateTaught));
     gateTaught = true;
-  }
-
-  /** 审批对象元信息：文件行数（不存在返回空）。 */
-  function gateMetaNote(path: string): string {
-    if (path.startsWith("MR")) return "";
-    try {
-      const abs = path.startsWith("/") ? path : join(opts.projectRoot, ".genpi", "runs", path);
-      if (existsSync(abs)) return `（${readFileSync(abs, "utf8").split("\n").length} 行）`;
-    } catch {
-      /* 元信息失败不影响门禁 */
-    }
-    return "";
   }
 
   function decide(d: GateDecision): void {
@@ -430,20 +445,6 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         say("（历史不可读：run 可能已清理）");
       }
     })();
-  }
-
-  function artifactPreview(path: string): string {
-    try {
-      const abs = path.startsWith("/") ? path : join(opts.projectRoot, ".genpi", "runs", path);
-      if (existsSync(abs)) {
-        const lines = readFileSync(abs, "utf8").split("\n");
-        const head = lines.slice(0, 12).join("\n");
-        return lines.length > 12 ? `${head}\n…（全文 ${lines.length} 行：${abs}）` : head;
-      }
-    } catch {
-      /* 预览失败不阻塞审批 */
-    }
-    return `（产物预览不可用，路径：${path}）`;
   }
 
   // T37：beginRun 只被后台调用（handler 同步返回 handled）——闲聊放行改走 pi.sendUserMessage

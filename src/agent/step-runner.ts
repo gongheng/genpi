@@ -183,6 +183,7 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
             type?: string;
             toolCallId?: string;
             toolName?: string;
+            isError?: boolean;
             args?: { command?: string };
             result?: { exitCode?: number; output?: string; outputTail?: string; structuredContent?: { exit_code?: number; output?: string } };
             assistantMessageEvent?: {
@@ -192,9 +193,12 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
             };
           };
           // 机器证据源（契约 4）：bash 真实执行记录（含 codemode 嵌套调用——同管道同事件形状，带 parentToolCallId）
-          if (e.type === "tool_execution_start" && e.toolName === "bash" && e.toolCallId) {
-            if (e.args?.command) toolCalls.set(e.toolCallId, { command: e.args.command });
-          } else if (e.type === "tool_execution_end" && e.toolName === "bash" && e.toolCallId) {
+          // 契约 29：每个工具执行的开始/结束另发 tool_start/tool_end（pi 事件形状不外泄；TUI 不消费，ACP 映射 tool_call）
+          if (e.type === "tool_execution_start" && e.toolCallId) {
+            onEvent({ type: "tool_start", id: e.toolCallId, name: e.toolName ?? "tool", args: e.args });
+            if (e.toolName === "bash" && e.args?.command) toolCalls.set(e.toolCallId, { command: e.args.command });
+          } else if (e.type === "tool_execution_end" && e.toolCallId) {
+            onEvent({ type: "tool_end", id: e.toolCallId, name: e.toolName ?? "tool", isError: Boolean(e.isError), result: e.result });
             const prev = toolCalls.get(e.toolCallId);
             if (prev) {
               const { exitCode, output } = bashExecResult(e.result); // P1/#1：真实形状在 structuredContent.exit_code
