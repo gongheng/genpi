@@ -110,7 +110,7 @@
 ```bash
 # 源码开发
 npm install && npm run build && npm link
-npm test                     # 138 用例（引擎/路由/风险分级/证据强制/TUI 纯函数/E2E/扩展），全 mock 无需凭证（⑮ 为真实 SDK 事件形状钉子，无模型）
+npm test                     # 185 用例（引擎/路由/风险分级/证据强制/TUI 纯函数/E2E/扩展），全 mock 无需凭证（⑮ 为真实 SDK 事件形状钉子，无模型）
 npm run check:resources      # 方法论无项目耦合残留
 
 # 体验（无模型凭证也能看交互）
@@ -242,7 +242,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 
 ---
 
-## 7. 测试地图（138 用例，全部无需真模型；另 smoke:e2e 真模型全循环冒烟——发布前必跑）
+## 7. 测试地图（185 用例，全部无需真模型；另 smoke:e2e 真模型全循环冒烟——发布前必跑）
 
 | 测试文件 | 覆盖 | 怎么 mock |
 | --- | --- | --- |
@@ -260,7 +260,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 
 ---
 
-## 8. 行为契约速查（以源码「契约 N」注释为准，26+1 条）
+## 8. 行为契约速查（以源码「契约 N」注释为准，27+1 条）
 
 | # | 一句话 | 实现锚点 |
 | --- | --- | --- |
@@ -293,6 +293,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 25 | PLAN 产物机器校验：tasks.md 含 `- [ ]` 行才放行（缺则 fail 携原因注入重试）；IMPLEMENT 入口三态——零可解析 ≠ 全部勾完，皆无 checkbox 行先重写再逐任务（有界） | engine #runPlan/#repairTasksFormat + tasks.hasCheckboxTasks |
 | 27 | 产物节校验（v2.4）：design.md（动机与范围/技术方案/行为契约，T2 加回滚预案）、conclusion.md（结论/依据/引用清单）、prd.md（五节）必需节为 `##`~`######` 标题，缺任一不放行——fail 携精确原因注入重试 + run_warning；节名**正向白名单**（短名严格相等、全称容尾注；子串/粗体行/H1/围栏内 `# 注释` 不算）；文件不存在不判（产物非空归 step-runner）；按 tier 分级（T0 短链不经 DESIGN） | engine #runArtifactState + artifacts.missingSections/sectionHeadings；artifacts.test ①-⑨ |
 | 26 | 路由偏置（v2.3）：问答存疑选 chat（只读直答，答不了自动升级）；系统性调研/选型/仓外答案需联网/明确交付动词进工作路径；分类会话精简装配（无工具/低推理）；waive/tier 与启发式合并（OR / 只升不降） | router.ts buildRouterPrompt / routeRequest；router.test ㉓ + router.live 门 |
+| 28 | 输入拦截门（v2.5）：genpi 只接管 `source:"interactive"` 的用户手打输入；程序化投递（`sendUserMessage`，source:"extension"/"rpc"）一律放行给 pi 原生 agent 轮。pi 1.7.0 对所有来源派发 input 事件——若照拦，chat 直答自反馈死循环（路由模型每轮真调、消息永不被回答、回显堆叠满屏，实测 36 轮/分钟）。附带进程安全层：bin 兜底 uncaught/unhandled 落盘 `~/.genpi/logs/crash-*.log`、终端模式恢复（崩溃后满屏乱码根因）、后代进程递归清理（LSP 链 ~900MB 孤儿堆积） | app.ts shouldInterceptInput + bin/genpi.mjs + src/safety.ts；tui.test ⑰⑱ + bin-safety.test ①-⑩ |
 
 ---
 
@@ -312,6 +313,9 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | v1.9（T20） | 风险分级 + prd 路径 | feature 判 T0/T1/T2（短链/强化注入）；CLARIFY 豁免；新增 prd 只读路径（对照原 gen 工作流补齐三件套） |
 | v1.9.x（T22-T36） | 打磨与观测 | 标题落账（T22/T23）；stopped 可续跑；/genpi log 观测性+路由决策全量落史（T30）；TUI 系列：欢迎块去重（T32）/黑屏闪优化（T33）/步末摘要带产物指路（T34）/pi 命令透传+回显先行（T35/T36）；chat 闲聊放行（T27） |
 | v1.10（T37/T38） | 证据强制补全 + 工程化 | Q&A 答案被吞修复（T37：input handler 同步返回，不吊 pi 主循环）；八项：恒真式审计+pinned 验收（A1）/产物存在性（A2）/budget 连续语义（B3）/worktreeSetup 引导（C4）/genpi clean（C5）/用量记账（D6）/resume 重建承接（E7）/models.router（F8）；SDK 1.4→1.5.2；文档精简为单一 onboarding |
+
+| v2.4（契约 27） | 产物节机器校验 | design/conclusion/prd 必需节缺任一不放行（正向白名单匹配，子串/围栏内不算） |
+| v2.5（自审 2026-12） | 乱码根因修复 | chat 路由自反馈死循环（契约 28：input 拦截门只认手打——T37 的「程序化发送不触发 input 事件」假设在 SDK 1.7.0 不成立）；进程安全层：崩溃日志落盘 ~/.genpi/logs、终端模式恢复、后代进程递归清理（LSP 链孤儿堆积） |
 
 > 演进主线：**强制力不断从"提示词/界面"下沉到"引擎代码"**，同时交互不断向"pi 原生习惯"收敛。
 

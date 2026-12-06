@@ -1,0 +1,123 @@
+// 进程安全层（契约 28，自审 2026-12-02）：bin/genpi.mjs 引用的可测试核心。
+// 三件事：①崩溃可观测性 ②终端模式恢复 ③后代进程兜底清理。纯函数 + 可注入依赖
+// （fs/spawn/kill/write），生产包装与测试注入共用同一实现（契约测试 test/bin-safety.test.ts）。
+import { appendFileSync, mkdirSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { join } from "node:path";
+
+/** 生产依赖：pgrep -P 枚举直接子进程（stdout 为 pid 列表；失败返回空——pgrep 缺失不致命）。 */
+export function pgrepChildren(pid: number): number[] {
+  try {
+    return (spawnSync("pgrep", ["-P", String(pid)], { timeout: 3000 }).stdout?.toString() ?? "")
+      .split("\n")
+      .map((line) => Number(line.trim()))
+      .filter((n) => Number.isInteger(n) && n > 0);
+  } catch {
+    return [];
+  }
+}
+
+/** crashLog 依赖注入面（测试用）。 */
+export interface CrashLogDeps {
+  home?: string;
+  mkdir?: (dir: string, options?: { recursive?: boolean }) => void;
+  append?: (path: string, content: string) => void;
+}
+
+/**
+ * ① 崩溃日志：落盘 <home>/.genpi/logs/crash-<ts>-<kind>.log（argv + stack）。
+ * 当晚两次 V8 OOM abort 只留下 .ips 无 JS 栈——uncaught/unhandled 能捕的必须先留证据。
+ * 只追加不抛错（落盘失败不影响退出路径）。返回是否落盘成功。
+ */
+export function crashLog(kind: string, err: unknown, deps: CrashLogDeps = {}): boolean {
+  const home = deps.home ?? process.env.HOME ?? ".";
+  const mkdir = deps.mkdir ?? mkdirSync;
+  const append = deps.append ?? appendFileSync;
+  try {
+    const dir = join(home, ".genpi", "logs");
+    mkdir(dir, { recursive: true });
+    const ts = new Date().toISOString().replace(/[:.]/g, "-");
+    append(
+      join(dir, `crash-${ts}-${kind}.log`),
+      `${new Date().toISOString()} [${kind}] argv=${JSON.stringify(process.argv.slice(2))}\n${err instanceof Error ? err.stack : String(err)}\n\n`,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** ② 终端模式恢复序列：关任意移动鼠标上报(?1003l)/点击(?1000l)/kitty 弹栈(<u)/同步输出(?2026l)/括号粘贴(?2004l)/备用屏幕(1049l) + 复位。幂等。 */
+export const TERMINAL_RESTORE_SEQUENCE =
+  "\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[<u\x1b[?2026l\x1b[?2004l\x1b[?1049l\x1b[0m";
+
+/** restoreTerminal 依赖注入面（测试用）。 */
+export interface RestoreTerminalDeps {
+  isTTY?: boolean;
+  write?: (s: string) => void;
+}
+
+/**
+ * ② 终端模式恢复：TUI 异常退出后鼠标追踪/kitty 键盘/备用屏幕残留是「崩溃后满屏乱码、
+ * 终端不可用」的直接来源（一动鼠标就刷 ESC[<…M）。序列幂等，重复发无害。
+ * 仅 TTY 发送——非 TTY（管道/重定向，如 genpi --help | less）不得污染输出流。
+ * write 抛错（stdout 已断）返回 false 不抛出。
+ */
+export function restoreTerminal(deps: RestoreTerminalDeps = {}): boolean {
+  const isTTY = deps.isTTY ?? process.stdout.isTTY;
+  const write = deps.write ?? ((s: string) => process.stdout.write(s));
+  if (!isTTY) return false;
+  try {
+    write(TERMINAL_RESTORE_SEQUENCE);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * ③ 递归枚举存活后代（纯遍历，不杀）：含孙辈（LSP 链 typescript-language-server → tsserver 形态）。
+ * 只认「此刻仍挂在 rootPid 进程树下」的 pid——不会误伤复用 pid 的无关进程；环形数据不死循环。
+ */
+export function collectDescendants(rootPid: number, listChildren: (pid: number) => number[] = pgrepChildren): number[] {
+  const seen = new Set<number>([rootPid]);
+  const stack = [rootPid];
+  while (stack.length > 0) {
+    const pid = stack.pop()!;
+    for (const child of listChildren(pid)) {
+      if (!seen.has(child)) {
+        seen.add(child);
+        stack.push(child);
+      }
+    }
+  }
+  seen.delete(rootPid);
+  return [...seen];
+}
+
+/** killDescendants 依赖注入面（测试用）。 */
+export interface KillDescendantsDeps {
+  listChildren?: (pid: number) => number[];
+  kill?: (pid: number, signal: string) => void;
+}
+
+/**
+ * ③ 后代兜底清理：SIGKILL 全部存活后代，返回杀掉的个数。pi-lens 的 LSP 链
+ * （typescript-language-server + tsserver，~900MB）在非优雅退出时孤儿化（实测 SIGKILL 后
+ * 10 分钟仍存活，连续崩溃逐次堆积）——正常退出时 pi 的 dispose 已清洁关闭 LSP，此处为
+ * 无害 no-op 兜底。个别 kill 抛错（已退出/无权限）跳过不中断。
+ */
+export function killDescendants(rootPid: number, deps: KillDescendantsDeps = {}): number {
+  const listChildren = deps.listChildren ?? pgrepChildren;
+  const kill = deps.kill ?? ((pid: number, signal: string) => process.kill(pid, signal as NodeJS.Signals));
+  let killed = 0;
+  for (const pid of collectDescendants(rootPid, listChildren)) {
+    try {
+      kill(pid, "SIGKILL");
+      killed += 1;
+    } catch {
+      /* 已退出或无权限——正常 */
+    }
+  }
+  return killed;
+}

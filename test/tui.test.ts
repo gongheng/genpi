@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { escapeAction, isEscapeInput, parseGateCommand, routeUserInput, splitRoutingBuffer, toolPolicyAtRoute, type InputPhase } from "../src/tui/app";
+import { escapeAction, isEscapeInput, parseGateCommand, routeUserInput, shouldInterceptInput, splitRoutingBuffer, toolPolicyAtRoute, type InputPhase } from "../src/tui/app";
 
 describe("门禁命令解析（聊天内 a/c/r）", () => {
   it("① a/批准/通过/approve → 批准", () => {
@@ -23,6 +23,21 @@ describe("门禁命令解析（聊天内 a/c/r）", () => {
     const r = parseGateCommand("再想想");
     expect(r.command).toBeNull();
     expect(r.hint).toContain("a 批准");
+  });
+});
+
+describe("input 事件拦截门（契约 28：只接管用户手打）", () => {
+  it("⑰ 手打（interactive）→ 拦截；程序化（extension/prompt/skill/sdk…）→ 放行", () => {
+    expect(shouldInterceptInput("interactive")).toBe(true); // 用户手打：genpi 分流（路由/门禁/steering）
+    for (const source of ["extension", "prompt", "skill", "sdk", "compaction", "", undefined]) {
+      expect(shouldInterceptInput(source as string | undefined)).toBe(false); // 程序化投递：交还 pi 原生 agent 轮
+    }
+  });
+  it("⑱ 回归钉：程序化发送若被拦截，chat 直答会自反馈死循环（路由模型每轮真调、消息永不被回答）", () => {
+    // beginRun 的 chat 分支用 sendUserMessage(route.text, {deliverAs:"followUp"}) 投递；
+    // pi 1.7.0 会把这条程序化消息重新抛回 input 事件（source:"extension"）。此处钉住：该来源必须放行，
+    // 否则 36 轮/分钟的路由死循环（满屏重复回显 + 路由 token 烧穿）复现。
+    expect(shouldInterceptInput("extension")).toBe(false);
   });
 });
 

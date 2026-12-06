@@ -87,10 +87,21 @@ feature/bugfix 在 `.worktrees/<runId>/` 隔离分支上实施，主工作树零
 | research | RESEARCH → DONE（只读，无 git 也可跑；咨询/调研类问答结论即交付，**无门禁**） |
 | prd | PRD → **GATE_PRD** → DONE（只读产出需求文档，一道人工批准；无 git 也可跑，v1.9） |
 
+## 故障排查
+
+**崩溃后终端乱码/满屏输出一串**：进程异常退出可能残留鼠标任意移动上报（`?1003h`）等终端模式——此后一动鼠标就刷转义序列。自救：敲 `reset` 回车，或
+`printf '\e[?1003l\e[?1002l\e[?1000l\e[?1049l\e[?25h\e[<u\e[?2026l\e[?2004l\e[0m'`。bin 已在可捕获的退出路径（exit/SIGTERM/uncaughtException）自动恢复。
+
+**崩溃取证**：`~/.genpi/logs/crash-*.log`（uncaught/unhandled 落盘 argv + 调用栈）。V8 OOM abort（`FatalProcessOutOfMemory`）不可捕获——此时查 macOS 崩溃报告（`~/Library/Logs/DiagnosticReports/`）与终端里的 FATAL 文本。
+
+**启动变慢或崩溃于启动期**：每次启动会经 npm registry 检查扩展版本更新（`npm view` × 包数）。网络到 registry.npmjs.org 不稳时（国内常见）可 `PI_OFFLINE=1 genpi` 跳过（也会跳过缺装扩展的在线安装，离线会话照常）。
+
+**LSP 进程残留**：pi-lens 的 LSP 链（~900MB）在极端崩溃（V8 abort）后可能孤儿化——`pkill -f typescript-language-server` 清理；正常退出与可捕获崩溃已由 bin 自动兜底。
+
 ## 开发
 
 ```bash
-npm test            # 138 用例（引擎/路由/风险分级/证据强制+恒真式审计 v2/真实 SDK 事件形状与边界金丝雀/原子单活跃/台账原子写/清理防丢/上下文连续性/TUI 纯函数/E2E/扩展透传等）
+npm test            # 185 用例（引擎/路由/风险分级/证据强制+恒真式审计 v2/真实 SDK 事件形状与边界金丝雀/原子单活跃/台账原子写/清理防丢/上下文连续性/TUI 纯函数/E2E/扩展透传等）
 npm run smoke:e2e   # 真模型 E2E 冒烟（发布前必跑）：T0 全循环+证据交叉校验+abort 语义，1-3 分钟
 npm run test:router:live   # 真模型路由判定门（发布前必跑，prepublishOnly 自动跑）：21 条偏置/边界/延迟/解析失败，~25 秒
 npm run build       # tsup → dist/（源码改动后必须重建——genpi 命令运行 dist，未重建会静默跑旧代码；bin 自带过期警告；--clean 自动清旧哈希 chunk，不残留孤儿文件）

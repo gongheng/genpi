@@ -30,7 +30,7 @@
     "docs"
   ],
   "scripts": {
-    "build": "tsup src/cli.ts src/config.ts src/agent/step-runner.ts src/engine/bootstrap.ts src/resources/index.ts --format esm --dts --clean --outDir dist && node scripts/copy-resources.mjs",
+    "build": "tsup src/cli.ts src/safety.ts src/config.ts src/agent/step-runner.ts src/engine/bootstrap.ts src/resources/index.ts --format esm --dts --clean --outDir dist && node scripts/copy-resources.mjs",
     "test": "vitest run",
     "smoke:e2e": "npm run build && node scripts/smoke-e2e.mjs",
     "test:router:live": "GENPI_LIVE=1 vitest run test/router.live.test.ts",
