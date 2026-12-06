@@ -64,13 +64,16 @@ export function buildSessionSummary(o: { runs: RunRecord[]; recent: string[] }):
 export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, deps: ResolvedAcpDeps): { sessions: Map<string, SessionEntry>; closeAll(reason: string): Promise<void> } {
   const sessions = new Map<string, SessionEntry>();
   let client: AcpSdk.AgentContext | null = null;
-  const closeAll = async (reason: string): Promise<void> => {
-    for (const s of sessions.values()) await s.conversation.shutdown(reason);
-    sessions.clear();
-  };
+  let closing: Promise<void> | null = null;
+  /** 关闭全部会话（连接关闭）：幂等——重复调用共用同一次收尾（onConnect 钩子发起，runAcpMode 等它落账后再返回 0） */
+  const closeAll = (reason: string): Promise<void> =>
+    (closing ??= (async () => {
+      for (const s of sessions.values()) await s.conversation.shutdown(reason);
+      sessions.clear();
+    })());
   app.onConnect((conn) => {
     client = conn.client;
-    void conn.closed.then(() => closeAll("ACP 连接关闭"));
+    void conn.closed.then(() => closeAll("ACP 连接关闭")); // stdin EOF / 对端关闭：停活跃 run（≤2s）、dispose chat
   });
   /** 处理器异常：先落 crash 日志（~/.genpi/logs/crash-*-acp.log）再交 SDK 转 JSON-RPC 错误 */
   const guard = <P, R>(fn: Handler<P, R>): ((ctx: { params: P }) => Promise<R>) => async (ctx) => {

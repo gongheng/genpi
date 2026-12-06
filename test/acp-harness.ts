@@ -196,8 +196,8 @@ export interface AcpHarness {
   waitFor(fn: () => boolean | Promise<boolean>, ms?: number): Promise<void>;
   /** 拼接 agent_message_chunk 文本 */
   textChunks(): string;
-  /** 关闭 agent 侧连接（内存流对：对端随之关闭） */
-  close(): void;
+  /** 关闭 agent 侧连接（内存流对：对端随之关闭）并等收尾落账（停活跃 run / dispose chat）——afterEach 须 await 后再清理目录 */
+  close(): Promise<void>;
 }
 
 /** 连接缺省：首帧零延迟、有凭证（无凭证用例显式覆盖）；其余 deps 由用例注入。 */
@@ -226,7 +226,10 @@ export async function connectAcp(deps: Partial<AcpDeps> = {}): Promise<AcpHarnes
     promptText: (sessionId, text) => clientConn.agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text }] }),
     waitFor: (fn, ms = 5000) => waitFor(fn, ms),
     textChunks: () => textChunks(updates),
-    close: () => agentConn?.close(),
+    close: async () => {
+      agentConn?.close();
+      await agent.closeAll("ACP 连接关闭"); // 幂等：与 onConnect 钩子共用同一次收尾
+    },
   };
 }
 

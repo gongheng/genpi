@@ -73,6 +73,8 @@ export interface AcpAgent {
   app: AgentApp;
   sessions: ReadonlyMap<string, SessionEntry>;
   agentDir: string;
+  /** 关闭全部会话（停活跃 run ≤2s、dispose chat）；幂等——连接关闭钩子与 runAcpMode 共用同一次收尾 */
+  closeAll(reason: string): Promise<void>;
 }
 
 /** 构建 agent app（deps 可注入 runner/classifier/chat 会话工厂，供测试进程内连接）。 */
@@ -92,20 +94,22 @@ export async function createAcpApp(deps: AcpDeps = {}): Promise<AcpAgent> {
     agentDir,
   };
   const app = acp.agent({ name: "genpi" });
-  const { sessions } = registerAcpHandlers(acp, app, resolved);
-  return { app, sessions, agentDir };
+  const { sessions, closeAll } = registerAcpHandlers(acp, app, resolved);
+  return { app, sessions, agentDir, closeAll };
 }
 
-/** `genpi acp`：stdout 仅协议帧，诊断只走 stderr；stdin EOF（客户端退出）→ 连接关闭 → 返回 0。不调 markTuiStarted（不发终端恢复序列）。 */
+/** `genpi acp`：stdout 仅协议帧，诊断只走 stderr；stdin EOF（客户端退出）→ 连接关闭 → 收尾落账（活跃 run 置 stopped、chat dispose）→ 返回 0。
+ *  不调 markTuiStarted（不发终端恢复序列）；后代清理由 bin 的 exit 钩子负责。 */
 export async function runAcpMode(deps: AcpDeps = {}): Promise<number> {
   applyTuiEnvDefaults();
   const acp = await import("@agentclientprotocol/sdk");
-  const { app } = await createAcpApp(deps);
+  const { app, closeAll } = await createAcpApp(deps);
   if (process.stdin.isTTY) {
     process.stderr.write("genpi acp 应由 ACP 客户端（如 Zed agent_servers）经 stdio 拉起；当前 stdin 为终端，继续等待协议帧\n");
   }
   // 先写后读；@types/node 的 Readable.toWeb 返回 ReadableStream<any>，此处按 UTF-8 字节流断言
   const conn = app.connect(acp.ndJsonStream(Writable.toWeb(process.stdout), Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>));
   await conn.closed;
+  await closeAll("ACP 连接关闭"); // 等 onConnect 钩子发起的收尾落账：bin 在本函数返回后即 process.exit(0)，不等则 run 停在 active
   return 0;
 }

@@ -1,7 +1,8 @@
 // ACP agent 协议面（契约 29 · T1/T2/T3/T4）：握手/会话/欢迎/无凭证指引/stdout 零写入（T1）；engine.start 接线 + 引擎事件→session/update（T2）；
 // 门禁 a/c/r/p 作答、回合挂到下一停点、GATE_MR 批准到 ✔ / reject 终止（T3）；❓ 作答、cancel 四相位、「继续」续跑、/genpi-stop、/genpi log（T4）；
 // 回合打开期输入护栏：run 期 prompt=steering 立即 end_turn、routing 期入队、新需求优先跨进程自动搁置、GenpiActiveRunError 提示（T5）；
-// chat 只读直答：流式回答 / 升级工具提示 / 0 前缀 / 粘性续答 / 流式期 cancel 与入队补发 / 生产会话工厂钉工具白名单（T6）
+// chat 只读直答：流式回答 / 升级工具提示 / 0 前缀 / 粘性续答 / 流式期 cancel 与入队补发 / 生产会话工厂钉工具白名单（T6）；
+// 连接关闭：活跃 run ≤2s 置 stopped / chat 会话 abort+dispose / 不发恢复序列、处理器抛错落 crash 日志（T7）
 // ——SDK 进程内直连，零模型零凭证。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -27,8 +28,8 @@ let stdoutSpy: MockInstance<typeof process.stdout.write>;
 beforeEach(() => {
   stdoutSpy = vi.spyOn(process.stdout, "write"); // ⑨：acp 路径禁 console.log——stdout 只许协议帧（进程内直连应为零写入）
 });
-afterEach(() => {
-  h?.close();
+afterEach(async () => {
+  await h?.close(); // 等收尾落账（停活跃 run）后再清理目录——否则 engine.stop 读到已删的 run
   h = null;
   expect(stdoutSpy, "acp 路径不得写 process.stdout（stdout 仅协议帧）").not.toHaveBeenCalled(); // ⑨ 覆盖全部用例
   stdoutSpy.mockRestore();
@@ -823,5 +824,73 @@ describe("ACP agent（T6 chat 只读直答）", () => {
     expect((await h.promptText(sessionId, "那它为什么要用可选链？")).stopReason).toBe("end_turn");
     expect(turnText(before2)).toContain("⚠ Error: boom");
     expect(classify).toHaveBeenCalledTimes(2); // 粘性未建立：追问走正常路由（再试建会话）
+  });
+});
+
+describe("ACP agent（T7 连接关闭与崩溃可观测）", () => {
+  const t0 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t0", waive: false, title, reason: "微改动", by: "model" });
+  const chat: RouteRequestClassify = async () => ({ path: "chat", tier: "t1", waive: false, title: "解释代码", reason: "只读问答", by: "model" });
+  const historyOf = (project: string, runId: string): string => readFileSync(join(project, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+  /** 连接关闭后客户端侧即拒绝挂起的 session/prompt（SDK pendingResponses 以关闭原因 reject）：先挂 catch 防未处理拒绝，再断言 */
+  const settle = async (p: Promise<{ stopReason: string }>): Promise<void> => {
+    p.catch(() => {});
+    await expect(p).rejects.toThrow(/closed/);
+  };
+
+  it("㊳ IMPLEMENT 进行中连接关闭（stdin EOF 等价）：活跃 run ≤2s 置 stopped（原因「ACP 连接关闭」）、会话表清空、回合不悬挂；isTuiStarted false（不发恢复序列）", async () => {
+    const { project } = makeToyRepo();
+    const runner = createScriptedRunner({ hangAt: "IMPLEMENT" });
+    h = await connectAcp({ home: mkd("home"), classify: t0("补一个测试"), bootstrap: scripted(runner) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const p = h.promptText(sessionId, "补一个测试");
+    await waitFor(() => runner.calls.some((c) => c.state === "IMPLEMENT"));
+    const [run] = await createFsLedger().listRuns(project);
+    const status = (): string => JSON.parse(readFileSync(join(project, ".genpi", "runs", run.id, "run.json"), "utf8")).status;
+    expect(status()).toBe("active");
+    const t = Date.now();
+    h.agentConn.close();
+    await h.clientConn.closed;
+    await settle(p);
+    await waitFor(() => status() === "stopped", 2000); // ≤2s：超时即失败
+    expect(Date.now() - t).toBeLessThanOrEqual(2000);
+    expect(historyOf(project, run.id)).toContain('"event":"stopped","note":"ACP 连接关闭"');
+    // runAcpMode 的退出保证：conn.closed 之后等 closeAll 完成即见 run 已 stopped（exit 0 之前收尾已落账，无需轮询）
+    await h.agent.closeAll("ACP 连接关闭");
+    expect(status()).toBe("stopped");
+    expect(h.agent.sessions.size).toBe(0);
+    expect(isTuiStarted()).toBe(false);
+    h = null; // 已关
+  });
+
+  it("㊴ chat 流式期连接关闭：只读会话 abort + dispose（回合不悬挂）；会话表清空", async () => {
+    const { project } = makeToyRepo();
+    const { factory, fake } = createFakeChat("", { hang: true });
+    h = await connectAcp({ home: mkd("home"), classify: chat, chatSession: factory });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const p = h.promptText(sessionId, "这个函数是干嘛的？");
+    await waitFor(() => fake.prompts.length === 1);
+    expect(fake.disposed).toBe(false);
+    h.agentConn.close();
+    await h.clientConn.closed;
+    await settle(p);
+    expect(fake.aborted).toBe(true);
+    expect(fake.disposed).toBe(true);
+    expect(h.agent.sessions.size).toBe(0);
+    await h.agent.closeAll("ACP 连接关闭"); // 幂等：再次调用立即返回（不重复 dispose、不抛）
+    h = null; // 已关
+  });
+
+  it("㊵ 处理器抛错：请求 reject（JSON-RPC 内部错误，不悬挂）+ crash 日志 <home>/.genpi/logs/crash-*-acp.log 含 boom", async () => {
+    const home = mkd("home");
+    h = await connectAcp({ home, bootstrap: () => { throw new Error("boom"); } });
+    await h.initialize();
+    await expect(h.newSession(mkd("proj"))).rejects.toMatchObject({ code: -32603 });
+    const logs = join(home, ".genpi", "logs");
+    expect(existsSync(logs)).toBe(true);
+    const file = readdirSync(logs).find((f) => /^crash-.*-acp\.log$/.test(f));
+    expect(file).toBeDefined();
+    expect(readFileSync(join(logs, file!), "utf8")).toContain("boom");
   });
 });

@@ -65,10 +65,12 @@ export class Conversation {
   private gatePreview: () => string = () => "（无预览）";
   /** 回合挂起等待者：停点到达时以停止原因统一结算 */
   private waiters = new Set<(r: { stopReason: StopReason }) => void>();
+  /** 连接已关闭：此后 emit 直接 return（帧无处可去——写已关连接只会得到被拒的 Promise） */
+  private closed = false;
 
   constructor(
     private deps: ConversationDeps,
-    private emit: (u: SessionUpdate) => void,
+    private sendUpdate: (u: SessionUpdate) => void,
   ) {
     this.ctx = { yaml: createYamlFilter(), gateTaught: false, projectRoot: deps.projectRoot };
     this.#booted = deps.bootstrap({
@@ -269,8 +271,17 @@ export class Conversation {
     }
     if (this.#phase === "routing") this.cancelRequested = true;
   }
-  /** 连接关闭收尾：停活跃 run、dispose chat（T7 填充） */
-  async shutdown(_reason: string): Promise<void> {}
+  /** 连接关闭收尾（契约 29，stdin EOF / Zed 退出）：停活跃 run（尽力，≤2s——释放单活跃占位、置 stopped 可续跑）、
+   *  abort+dispose 只读会话、清空回合等待者（挂起的 session/prompt 以 cancelled 结算；帧由协议层丢弃）。 */
+  async shutdown(reason: string): Promise<void> {
+    this.closed = true;
+    if (this.currentRunId) {
+      await Promise.race([this.#booted.engine.stop(this.currentRunId, reason), new Promise<void>((r) => setTimeout(r, 2000).unref())]);
+    }
+    if (this.chatStreaming) this.chatSession?.abort();
+    this.exitChat();
+    this.endTurn("cancelled");
+  }
 
   /** 「继续」：从台账续跑搁置/中断的 run（与 TUI resumeRun 同式）；回合挂到续跑后的首个停点 */
   private resumeRun(runId: string): Promise<{ stopReason: StopReason }> {
@@ -448,6 +459,9 @@ export class Conversation {
     })();
   }
 
+  private emit(u: SessionUpdate): void {
+    if (!this.closed) this.sendUpdate(u);
+  }
   private say(text: string): void {
     this.emit({ sessionUpdate: "agent_message_chunk", content: { type: "text", text } });
   }
