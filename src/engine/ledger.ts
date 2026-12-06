@@ -43,6 +43,11 @@ export interface Ledger {
   releaseActive(projectRoot: string, runId: RunId): Promise<void>;
 }
 
+/** 可续跑的 run 状态——TUI 打开期「继续」提示、`genpi runs --active`、`--resume` 同一口径（终态 done/rejected 只能 clean）。 */
+export function isResumable(status: RunRecord["status"]): boolean {
+  return status === "active" || status === "gate" || status === "stopped";
+}
+
 export function runIdFor(path: PathId, titleOrRequest: string, now: () => Date, seq = 0): string {
   const d = now();
   const pad = (n: number) => String(n).padStart(2, "0");

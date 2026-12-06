@@ -13,6 +13,7 @@ import type { EngineEvent, GateDecision, PathId, StepRunner } from "../types";
 import { applyDataRoot } from "../config";
 import { markTuiStarted } from "../safety";
 import { bootstrap } from "../engine/bootstrap";
+import { isResumable } from "../engine/ledger";
 import { fmtUsage } from "../engine/loop-engine";
 import { UPGRADE_TOOL_NAME, chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
 import { applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome } from "./screens";
@@ -637,7 +638,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
             return;
           }
           // v1.7：打开不再自动复活旧 run——只提示，用户主导（continue 续跑 / 新需求自动搁置旧的）；v1.8：stopped（中断/搁置/耗尽）同样可续跑
-          const resumable = runs.filter((r) => r.status === "active" || r.status === "gate" || r.status === "stopped").at(-1);
+          const resumable = runs.filter((r) => isResumable(r.status)).at(-1);
           pendingResume = resumable?.id ?? null;
           // T32 根治：欢迎/续跑提示改走 widget——聊天容器的启动期消息会被 pi 双添加
           // （entry_appended 实时路径 + renderInitialMessages 追加式重画，不清空容器）；

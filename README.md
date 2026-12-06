@@ -26,6 +26,8 @@ npm install && npm run build && npm link
 
 npm 发包后（v0.2 计划）：`npm i -g genpi`。
 
+要求 Node ≥ 22.19（`package.json` `engines`；`node -v` 确认）——低版本会在入口脚本语法层直接失败。
+
 ## 首次配置
 
 genpi 的数据根独立于 pi：`~/.genpi/`（凭证 `auth.json`、模型设置 `settings.json`、会话转录）。
@@ -43,6 +45,7 @@ cd ~/code/你的项目
 genpi                    # 打开聊天式 TUI，直接描述需求即可
 
 genpi --resume <runId>   # 从台账恢复中断的循环
+genpi runs                # 列出台账 run（可续跑在前；--active 只列可续跑）——runId 由此获取
 genpi --demo-run         # 无模型演示模式
 ```
 
@@ -61,7 +64,7 @@ genpi --demo-run         # 无模型演示模式
 - **产物节校验（v2.4）**：design.md（动机与范围/技术方案/行为契约，T2 加「回滚预案」）、conclusion.md（结论/依据/引用清单）、prd.md（五节）的必需节为 **markdown `##` 标题**——缺任一不放行（fail 携精确原因，重试指令注入原因 + run_warning 上屏）。节名匹配是**正向白名单**：按方法论原名（容编号/括注/短名变体），自拟节名（「方案对比」「背景调查」）与粗体行、H1、代码围栏内的 `# 注释` 都不计数——子串匹配会让这些蒙混过关。节骨架此前只是提示词约定，与 PLAN 校验同机制下沉到引擎；按 tier 分级（T0 短链不经 DESIGN）。
 - **PLAN 产物机器校验（v2.2）**：tasks.md 存在却无 `- [ ]` 任务行（如模型写成「## 任务 N」标题式）→ PLAN 不放行（fail 携精确原因，重试指令注入原因）；IMPLEMENT 入口三态——有 `[ ]` 逐任务 / 仅 `[x]` 已完成 / 皆无先跑一步只重写清单再实施（覆盖 resume/人工编辑路径，修复尝试有界），**零工作放行不再可能**；plan.md 与 PLAN 状态指令明确 checkbox 格式契约。
 - **证据强制（v1.10+）**：VERIFY 自报命令与真实执行交叉校验之上，恒真式构造（`npm test || true` 等）、平凡命令（`echo ok`/`true` 等）、末段为恒 0 变换器（head/tail/tee/wc）的管道机器拒绝；末段可断言的管道（`cat f | grep -q x`）与 `test "$(cmd)" = "期望"` 内容断言放行；证据匹配为段落级（自报裸命令 ↔ 真实 `cd X && cmd` 链，伪造拦截不放松）；tasks.md 验收命令升格为固定验收命令（pinned），模型无权自选/省略/替换，含恒真式/平凡命令的验收被剔除时聊天流实时警告；自报产物存在且非空——未落盘/空文件进不了门禁。
-- **成本与清理可见（v1.10+）**：每步 token 用量落台账（步末摘要与 `/genpi log` 可见），run 完成行带全程用量总账，footer 常显预算余量；`genpi clean [--force]` 清理终态 run 的 worktree/分支（干跑列示，台账保留；未推送远端的分支自动保留防丢）；`worktreeSetup` 配置项解决新 worktree 依赖引导（如 `"npm ci"`）。
+- **成本与清理可见（v1.10+）**：每步 token 用量落台账（步末摘要与 `/genpi log` 可见），run 完成行带全程用量总账，footer 常显预算余量；`genpi clean [--force | -f]` 清理终态 run 的 worktree/分支（干跑列示，台账保留；未推送远端的分支自动保留防丢）；`worktreeSetup` 配置项解决新 worktree 依赖引导（如 `"npm ci"`）。
 - **会话审计索引与回收（v2.1）**：每步 pi 会话 id 落 `run.sessionIds`（转录 `~/.genpi/sessions/<cwd>/<ts>_<sessionId>.jsonl` 可据此定位）；`genpi clean --sessions [--orphans] [--force]` 回收会话转录——终态 run 索引的文件 + 孤儿目录（原 cwd 已不存在，**正向白名单判定**，不解码）；活跃 run 的目录任何模式不动；`--orphans` 才列示白名单外的未知来源目录（测试残留等，逐条核对）。步骤会话转录默认落盘（「供审计」），但 genpi 自身从不读它（`/genpi log` 读 phase-history）——`.genpi/config.json` 设 `"persistStepSessions": false` 可改为内存会话：`run.sessionIds` 索引照常生成、零磁盘增长，审计靠台账。
 - **codemode 沙箱脚本（v1.10）**：步骤会话已启用 pi 的 codemode 工具——批量机械操作（跨文件重命名、批量格式化、重复结构改写）由模型写脚本一次完成，嵌套工具调用不进上下文，长任务显著省 token；脚本内 bash 仍走工具管道，证据校验照常生效。
 - **验证失败自动诊断（契约 23）**：VERIFY 失败不盲目重试——自动转 DEBUG 诊断（定位根因、产出修复方案），回修复态带着诊断修，修好再验；3 轮修不好如实停下转人工。

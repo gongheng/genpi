@@ -1,11 +1,12 @@
-// genpi 入口：数据根独立 → 配置 → pi 扩展继承清理 → 凭证检查 → TUI；install/uninstall/list/update 顶层命令（对齐 pi 习惯）/--resume/--demo-run/--selftest
+// genpi 入口：数据根独立 → 配置 → pi 扩展继承清理 → 凭证检查 → TUI；install/uninstall/list/update 顶层命令（对齐 pi 习惯）/--resume/--demo-run/--selftest/runs/clean
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyDataRoot, hasCredentials, resolveConfig, resolveProjectRoot } from "../src/config";
 import { VERSION, runDemoMode, runTui } from "../src/tui/app";
 import { createExtManager, describeMigration, migrateInheritedPiConfig, resolveUninstallSource, sourceName } from "../src/ext-manager";
-import { createFsLedger } from "../src/engine/ledger";
+import { createFsLedger, isResumable } from "../src/engine/ledger";
+import type { RunRecord } from "../src/types";
 import { createShellExec, executeCleanup, planCleanup } from "../src/engine/worktree";
 import { encodeCwd, executeSessionCleanup, planSessionCleanup, pruneEmptySessionDirs } from "../src/engine/sessions";
 
@@ -15,18 +16,19 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
 用法：
   genpi                       在项目目录打开 TUI，直接描述需求
   genpi --resume <runId>      从台账恢复中断的循环
+  genpi runs [--active]       列出台账 run（可续跑在前；--active 只列可续跑）——runId 由此获取
   genpi --demo-run            无模型演示模式（无需凭证）
   genpi --selftest            自检：数据根/配置/方法论资源/SDK
   genpi --version | --help
 
 清理（干跑列示，--force 执行；台账 .genpi/runs 永久保留）：
-  genpi clean [--force]                 终态 run 的 worktree/分支（未推送分支自动保留防丢）
+  genpi clean [--force | -f]            终态 run 的 worktree/分支（未推送分支自动保留防丢）
   genpi clean --sessions [--orphans] [--force]
                                         会话转录：仅 done/rejected run 索引的文件 + 孤儿目录；
                                         --orphans 才列示白名单外未知来源目录（逐条核对）
 
 扩展（与 pi 一致，仅对 genpi 生效，装于 ~/.genpi）：
-  genpi install <source> | uninstall <名称> | list | update [名称]
+  genpi install <source> | uninstall <名称>（别名 remove）| list | update [名称]
 
 TUI 内（单输入框，相位决定语义）：
   直接描述需求                → 自动路由 feature/bugfix/research/prd（模型判断，启发式兑底）
@@ -97,6 +99,15 @@ export async function main(argv: string[]): Promise<number> {
     const migrated = migrateInheritedPiConfig(agentDir);
     if (migrated) console.log(describeMigration(migrated));
     return extCli(extArgs, { projectRoot, agentDir });
+  }
+  if (argv[0] === "runs") {
+    // 台账只读列示：runId 由此获取（--resume / clean 的入口）；不依赖 git 与模型凭证
+    const args = parseRunsArgs(argv.slice(1));
+    if (!args.ok) {
+      console.error(args.error);
+      return 2;
+    }
+    return runsCli(args.activeOnly, projectRoot);
   }
   if (argv[0] === "clean") {
     // T38/C5：worktree/分支清理（干跑列示，--force 执行）；台账 .genpi/runs 永久保留（审计）；不依赖模型凭证
@@ -184,6 +195,41 @@ async function extCli(argv: string[], ctx: { projectRoot: string; agentDir: stri
     console.error(`✗ ${String(e)}`);
     return 1;
   }
+}
+
+// ---------- genpi runs：台账只读列示（runId 由此获取；2026-12-06 审查 P3） ----------
+
+/** runs 参数校验（纯函数，测试面 test/runs.test.ts）：只认 --active。 */
+export function parseRunsArgs(argv: string[]): { ok: true; activeOnly: boolean } | { ok: false; error: string } {
+  const rest = argv.filter((a) => a !== "--active");
+  if (rest.length > 0) return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi runs [--active]` };
+  return { ok: true, activeOnly: argv.includes("--active") };
+}
+
+function fmtLocalTs(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** 台账列示（纯函数）：可续跑在前（--resume 入口），终态在后（clean 入口）；各组按创建时间新的在前（自行排序，不依赖调用方顺序）。 */
+export function formatRunList(runs: RunRecord[], opts: { activeOnly?: boolean } = {}): string {
+  const fmt = (r: RunRecord) => `  ${r.id}  [${r.status} · ${r.currentState}]  ${r.path}  ${fmtLocalTs(r.createdTs)}`;
+  const newest = (a: RunRecord, b: RunRecord) => b.createdTs.localeCompare(a.createdTs); // ISO-8601 字典序即时序
+  const resumable = runs.filter((r) => isResumable(r.status)).sort(newest);
+  const terminal = runs.filter((r) => !isResumable(r.status)).sort(newest);
+  const out: string[] = [];
+  if (resumable.length > 0) out.push(`可续跑 ${resumable.length} 个（genpi --resume <runId>，或在 TUI 回「继续」）：`, ...resumable.map(fmt));
+  if (!opts.activeOnly && terminal.length > 0) out.push(`${out.length ? "\n" : ""}终态 ${terminal.length} 个（worktree/分支可用 genpi clean 回收，台账永久保留）：`, ...terminal.map(fmt));
+  if (out.length === 0) out.push(opts.activeOnly ? "没有可续跑的 run。" : "台账为空（.genpi/runs/ 不存在或没有 run）。");
+  return out.join("\n");
+}
+
+async function runsCli(activeOnly: boolean, projectRoot: string): Promise<number> {
+  const runs = await createFsLedger().listRuns(projectRoot);
+  console.log(formatRunList(runs, { activeOnly }));
+  return 0;
 }
 
 // ---------- genpi clean：worktree/分支清理（T38/C5；干跑列示，--force 执行；台账永久保留） ----------
