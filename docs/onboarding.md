@@ -100,6 +100,10 @@
 | `src/tui/screens.ts` | 171 | 纯函数：欢迎语/路由说明/门禁块/步骤实时视图渲染/步末摘要（含用量） | 11 |
 | `src/cli.ts` | 182 | `genpi` 命令面：--resume/--demo-run/--selftest/clean/install… | — |
 | `src/ext-manager.ts` | 142 | 扩展独立管理：剥离 pi 继承(备份可回滚)+PackageManager | 17 |
+| `src/acp/acp.ts` | 115 | `genpi acp` 入口（v2.6）：数据根 → ndJsonStream(stdout, stdin) → 连接生命周期；生产只读 chat 会话工厂（钉工具白名单） | 29 |
+| `src/acp/agent.ts` | 193 | ACP 协议面：方法注册、sessionId→会话表、能力通告（仅 loadSession）、首帧延迟；只做协议↔编排翻译 | 29 |
+| `src/acp/conversation.ts` | 477 | 无头编排：相位机 + 输入分流（复用 tui/app.ts、router 纯函数）驱动同一 LoopEngine / 只读 chat 会话；回合挂到停点 | 29 |
+| `src/acp/mapper.ts` | 212 | 纯函数：引擎事件 / pi 事件 → SessionUpdate（yaml 结果块流式抑制、工具卡） | 29 |
 
 > deletion test 结论：LoopEngine 是 deep module（删了纪律散落 N 处）；StepRunner 是 adapter seam（删了 pi API 渗入引擎与测试）；TUI 层是薄桥（删了仍可 headless 跑）——三个"保留"的理由都值得背下来。
 
@@ -110,7 +114,7 @@
 ```bash
 # 源码开发
 npm install && npm run build && npm link
-npm test                     # 185 用例（引擎/路由/风险分级/证据强制/TUI 纯函数/E2E/扩展），全 mock 无需凭证（⑮ 为真实 SDK 事件形状钉子，无模型）
+npm test                     # 268 用例（引擎/路由/风险分级/证据强制/TUI 纯函数/E2E/扩展/ACP），全 mock 无需凭证（⑮ 为真实 SDK 事件形状钉子，无模型）
 npm run check:resources      # 方法论无项目耦合残留
 
 # 体验（无模型凭证也能看交互）
@@ -242,7 +246,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 
 ---
 
-## 7. 测试地图（185 用例，全部无需真模型；另 smoke:e2e 真模型全循环冒烟——发布前必跑）
+## 7. 测试地图（268 用例，全部无需真模型；另 smoke:e2e 真模型全循环冒烟、smoke:acp ACP 子进程冒烟（无凭证）——发布前必跑）
 
 | 测试文件 | 覆盖 | 怎么 mock |
 | --- | --- | --- |
@@ -255,6 +259,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | `sdk-canary.test.ts`（4） | **SDK 金丝雀（无模型）**：默认工具集含 bash（证据链前提）/codemode 增量激活/AgentSession 形状/模型解析回落——升级 pi 后红灯即行为变更 | 真实 SDK（无凭证） |
 | `router.live.test.ts`（1，`GENPI_LIVE=1` 且有凭证才跑） | **真模型路由门**：21 条（含台账 1623 仓外边界、5 条反向用例）走 `routeRequest` 生产路径与真实配置的 `models.router`；阈值 严格用例 ≥85%、avg <2500ms、by=model 全数——改提示词/换 router 模型/升级 SDK 必跑（prepublishOnly 自动） | 真实模型 |
 | `router/config/ext-manager/extensions/resources`（35） | 四分类路由/tier 启发式/豁免判定/标题生成/routerModel 穿插/三级配置（worktreeSetup、models.router）/扩展管理/装载/资源 | 各自 seam |
+| `acp-mapper.test.ts`（8）+ `acp-agent.test.ts`（41）+ `acp-e2e.test.ts`（2） | **ACP 接入（契约 29）**：引擎/pi 事件→session/update 纯映射（yaml 结果块抑制、工具卡）；协议面全语义——握手/会话/欢迎/无凭证、工作路径到门禁、a/c/r/p、❓ 作答、cancel 四相位、steering/路由入队/跨进程自动搁置、chat 直答/升级/0 前缀/粘性、连接关闭停 run、crash 日志；真传输 E2E（ndJsonStream 内存字节流 + 脚本化客户端）跑通 T0 到 MR 与中断→继续，钉 stdout 每行皆 JSON-RPC | fake runner/classifier/chat 会话 + 玩具 git 仓（`test/acp-harness.ts`）；零模型零凭证 |
 
 测试哲学：**引擎 headless 可测是架构特性**——LoopEngine 不依赖 TUI，事件面（EngineEvent）即测试面；这也是"将来服务化的免费接缝"。
 
@@ -294,6 +299,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 27 | 产物节校验（v2.4）：design.md（动机与范围/技术方案/行为契约，T2 加回滚预案）、conclusion.md（结论/依据/引用清单）、prd.md（五节）必需节为 `##`~`######` 标题，缺任一不放行——fail 携精确原因注入重试 + run_warning；节名**正向白名单**（短名严格相等、全称容尾注；子串/粗体行/H1/围栏内 `# 注释` 不算）；文件不存在不判（产物非空归 step-runner）；按 tier 分级（T0 短链不经 DESIGN） | engine #runArtifactState + artifacts.missingSections/sectionHeadings；artifacts.test ①-⑨ |
 | 26 | 路由偏置（v2.3）：问答存疑选 chat（只读直答，答不了自动升级）；系统性调研/选型/仓外答案需联网/明确交付动词进工作路径；分类会话精简装配（无工具/低推理）；waive/tier 与启发式合并（OR / 只升不降） | router.ts buildRouterPrompt / routeRequest；router.test ㉓ + router.live 门 |
 | 28 | 输入拦截门（v2.5）：genpi 只接管 `source:"interactive"` 的用户手打输入；程序化投递（`sendUserMessage`，source:"extension"/"rpc"）一律放行给 pi 原生 agent 轮。pi 1.7.0 对所有来源派发 input 事件——若照拦，chat 直答自反馈死循环（路由模型每轮真调、消息永不被回答、回显堆叠满屏，实测 36 轮/分钟）。附带进程安全层：bin 兜底 uncaught/unhandled 落盘 `~/.genpi/logs/crash-*.log`、终端模式恢复（崩溃后满屏乱码根因）、后代进程递归清理（LSP 链 ~900MB 孤儿堆积） | app.ts shouldInterceptInput + bin/genpi.mjs + src/safety.ts；tui.test ⑰⑱ + bin-safety.test ①-⑩ |
+| 29 | ACP 接入（v2.6）：stdio NDJSON 承载 ACP v1；只通告 loadSession；首帧延迟 ≥50ms；回合挂到停点；cancel=ESC；/genpi-stop、/genpi-log 同义；stdout 仅协议帧；连接关闭停 run（≤2s） | src/acp/* + cli acp 分支；acp-agent/acp-e2e/smoke:acp |
 
 ---
 
@@ -316,6 +322,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 
 | v2.4（契约 27） | 产物节机器校验 | design/conclusion/prd 必需节缺任一不放行（正向白名单匹配，子串/围栏内不算） |
 | v2.5（自审 2026-12） | 乱码根因修复 | chat 路由自反馈死循环（契约 28：input 拦截门只认手打——T37 的「程序化发送不触发 input 事件」假设在 SDK 1.7.0 不成立）；进程安全层：崩溃日志落盘 ~/.genpi/logs、终端模式恢复、后代进程递归清理（LSP 链孤儿堆积） |
+| v2.6（契约 29） | ACP 接入 Zed | 同一引擎之上的 ACP v1 agent（`genpi acp`，stdio NDJSON）；引擎仅加事件变体（工具开始/结束），TUI 零改动 |
 
 > 演进主线：**强制力不断从"提示词/界面"下沉到"引擎代码"**，同时交互不断向"pi 原生习惯"收敛。
 
