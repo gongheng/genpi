@@ -114,7 +114,7 @@
 ```bash
 # 源码开发
 npm install && npm run build && npm link
-npm test                     # 268 用例（引擎/路由/风险分级/证据强制/TUI 纯函数/E2E/扩展/ACP），全 mock 无需凭证（⑮ 为真实 SDK 事件形状钉子，无模型）
+npm test                     # 274 用例（引擎/路由/风险分级/证据强制/TUI 纯函数/E2E/扩展/ACP），全 mock 无需凭证（⑮ 为真实 SDK 事件形状钉子，无模型）
 npm run check:resources      # 方法论无项目耦合残留
 
 # 体验（无模型凭证也能看交互）
@@ -246,7 +246,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 
 ---
 
-## 7. 测试地图（268 用例，全部无需真模型；另 smoke:e2e 真模型全循环冒烟、smoke:acp ACP 子进程冒烟（无凭证）——发布前必跑）
+## 7. 测试地图（274 用例，全部无需真模型；另 smoke:e2e 真模型全循环冒烟、smoke:acp ACP 子进程冒烟（无凭证）——发布前必跑）
 
 | 测试文件 | 覆盖 | 怎么 mock |
 | --- | --- | --- |
@@ -259,7 +259,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | `sdk-canary.test.ts`（4） | **SDK 金丝雀（无模型）**：默认工具集含 bash（证据链前提）/codemode 增量激活/AgentSession 形状/模型解析回落——升级 pi 后红灯即行为变更 | 真实 SDK（无凭证） |
 | `router.live.test.ts`（1，`GENPI_LIVE=1` 且有凭证才跑） | **真模型路由门**：21 条（含台账 1623 仓外边界、5 条反向用例）走 `routeRequest` 生产路径与真实配置的 `models.router`；阈值 严格用例 ≥85%、avg <2500ms、by=model 全数——改提示词/换 router 模型/升级 SDK 必跑（prepublishOnly 自动） | 真实模型 |
 | `router/config/ext-manager/extensions/resources`（35） | 四分类路由/tier 启发式/豁免判定/标题生成/routerModel 穿插/三级配置（worktreeSetup、models.router）/扩展管理/装载/资源 | 各自 seam |
-| `acp-mapper.test.ts`（8）+ `acp-agent.test.ts`（41）+ `acp-e2e.test.ts`（2） | **ACP 接入（契约 29）**：引擎/pi 事件→session/update 纯映射（yaml 结果块抑制、工具卡）；协议面全语义——握手/会话/欢迎/无凭证、工作路径到门禁、a/c/r/p、❓ 作答、cancel 四相位、steering/路由入队/跨进程自动搁置、chat 直答/升级/0 前缀/粘性、连接关闭停 run、crash 日志；真传输 E2E（ndJsonStream 内存字节流 + 脚本化客户端）跑通 T0 到 MR 与中断→继续，钉 stdout 每行皆 JSON-RPC | fake runner/classifier/chat 会话 + 玩具 git 仓（`test/acp-harness.ts`）；零模型零凭证 |
+| `acp-mapper.test.ts`（8）+ `acp-agent.test.ts`（47）+ `acp-e2e.test.ts`（2） | **ACP 接入（契约 29）**：引擎/pi 事件→session/update 纯映射（yaml 结果块抑制、工具卡）；协议面全语义——握手/会话/欢迎/无凭证、工作路径到门禁、a/c/r/p、❓ 作答、cancel 四相位、steering/路由入队/跨进程自动搁置、chat 直答/升级/0 前缀/粘性、连接关闭停 run、crash 日志、并发回合结算归属（排队的续答不被在途回合连带结算、工作回合挂到停点、取消只属于流式中的回合、嵌套直答不改写门禁相位）；真传输 E2E（ndJsonStream 内存字节流 + 脚本化客户端）跑通 T0 到 MR 与中断→继续，钉 stdout 每行皆 JSON-RPC | fake runner/classifier/chat 会话 + 玩具 git 仓（`test/acp-harness.ts`）；零模型零凭证 |
 
 测试哲学：**引擎 headless 可测是架构特性**——LoopEngine 不依赖 TUI，事件面（EngineEvent）即测试面；这也是"将来服务化的免费接缝"。
 

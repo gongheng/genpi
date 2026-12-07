@@ -98,7 +98,7 @@ Agent Panel 新建线程、agent 选 `genpi`，直接描述需求即可。交互
 
 改动落在 `.worktrees/<runId>/`，`GATE_MR` 批准后推送分支并建 MR——主工作树零污染。未配置凭证时线程里会收到「首次配置」指引（见上），进程不退出。
 
-**排障**：Zed 命令面板 `dev: open acp logs` 看协议帧；处理器异常落 `~/.genpi/logs/crash-*-acp.log`；终端手跑 `genpi acp` 会提示「应由 ACP 客户端拉起」并在 stderr 打印诊断。
+**排障**：Zed 命令面板 `dev: open acp logs` 看协议帧；处理器异常落 `~/.genpi/logs/crash-*-acp.log`；终端手跑 `genpi acp` 会提示「应由 ACP 客户端拉起」并在 stderr 打印诊断。首次接入请跑一条真需求后核对 ACP 日志无非 JSON 行（stdout 纯度的自动化只覆盖无凭证路径）。
 
 **已知限制**：线程重开（Zed 重启后）只回放状态摘要（可续跑 run + 最近会话），不回放完整对话；Zed 自带 worktree 隔离的线程以 git 仓库根为项目根（嵌套 worktree 未验证）；不做工具权限卡与 diff 审查面板——门禁兜底，改动以 worktree + MR 呈现。
 
@@ -153,7 +153,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 隔离分支上实施，主工作树零
 ## 开发
 
 ```bash
-npm test            # 268 用例（引擎/路由/风险分级/证据强制+恒真式审计 v2/真实 SDK 事件形状与边界金丝雀/原子单活跃/台账原子写/清理防丢/上下文连续性/TUI 纯函数/E2E/扩展透传/ACP 映射·协议面·真传输 E2E）
+npm test            # 274 用例（引擎/路由/风险分级/证据强制+恒真式审计 v2/真实 SDK 事件形状与边界金丝雀/原子单活跃/台账原子写/清理防丢/上下文连续性/TUI 纯函数/E2E/扩展透传/ACP 映射·协议面·真传输 E2E）
 npm run smoke:acp   # ACP 子进程冒烟（无凭证）：握手/new/load/无凭证指引/stdout 每行皆 JSON-RPC
 npm run smoke:e2e   # 真模型 E2E 冒烟（发布前必跑）：T0 全循环+证据交叉校验+abort 语义，1-3 分钟
 npm run test:router:live   # 真模型路由判定门（发布前必跑，prepublishOnly 自动跑）：21 条偏置/边界/延迟/解析失败，~25 秒
