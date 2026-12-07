@@ -4,7 +4,7 @@
 // chat 只读直答：流式回答 / 升级工具提示 / 0 前缀 / 粘性续答 / 流式期 cancel 与入队补发 / 生产会话工厂钉工具白名单（T6）；
 // 连接关闭：活跃 run ≤2s 置 stopped / chat 会话 abort+dispose / 不发恢复序列、处理器抛错落 crash 日志（T7）
 // ——SDK 进程内直连，零模型零凭证。
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
@@ -70,11 +70,12 @@ describe("ACP agent（T1 握手建会话）", () => {
     const { project } = makeToyRepo();
     const home = mkd("home");
     // 预置：另一引擎实例在同一项目起 research 并在步骤中搁置（hangAt → stop → stopped 可续跑）
-    const { engine } = bootstrap({ projectRoot: project, home, runner: createScriptedRunner({ hangAt: "RESEARCH" }), ask: async () => "好" });
+    const runner = createScriptedRunner({ hangAt: "RESEARCH" });
+    const { engine } = bootstrap({ projectRoot: project, home, runner, ask: async () => "好" });
     const started = engine.start("research", "要不要上 SSR");
     const runsRoot = join(project, ".genpi", "runs");
-    await waitFor(() => existsSync(runsRoot) && readdirSync(runsRoot).length > 0);
-    const runId = readdirSync(runsRoot)[0];
+    await waitFor(() => runner.calls.some((c) => c.state === "RESEARCH")); // 步骤已在跑（drive 已登记）：stop 才中断它，而非被 start 随后的写入覆盖回 active
+    const runId = readdirSync(runsRoot, { withFileTypes: true }).find((d) => d.isDirectory())!.name; // active.lock 是文件不计
     await engine.stop(runId);
     await started;
     h = await connectAcp({ home });
@@ -536,11 +537,12 @@ describe("ACP agent（T4 提问/中断/续跑/废弃/日志）", () => {
     const { project } = makeToyRepo();
     const home = mkd("home");
     // 预置：另一引擎实例在同一项目起 research 并在步骤中搁置（同 ④）
-    const { engine } = bootstrap({ projectRoot: project, home, runner: createScriptedRunner({ hangAt: "RESEARCH" }), ask: async () => "好" });
+    const runner = createScriptedRunner({ hangAt: "RESEARCH" });
+    const { engine } = bootstrap({ projectRoot: project, home, runner, ask: async () => "好" });
     const started = engine.start("research", "要不要上 SSR");
     const runsRoot = join(project, ".genpi", "runs");
-    await waitFor(() => existsSync(runsRoot) && readdirSync(runsRoot).length > 0);
-    const runId = readdirSync(runsRoot)[0];
+    await waitFor(() => runner.calls.some((c) => c.state === "RESEARCH")); // 步骤已在跑（drive 已登记）：stop 才中断它，而非被 start 随后的写入覆盖回 active
+    const runId = readdirSync(runsRoot, { withFileTypes: true }).find((d) => d.isDirectory())!.name; // active.lock 是文件不计
     await engine.stop(runId);
     await started;
     let classifyCalls = 0;
@@ -892,5 +894,173 @@ describe("ACP agent（T7 连接关闭与崩溃可观测）", () => {
     const file = readdirSync(logs).find((f) => /^crash-.*-acp\.log$/.test(f));
     expect(file).toBeDefined();
     expect(readFileSync(join(logs, file!), "utf8")).toContain("boom");
+  });
+});
+
+describe("ACP agent（回合结算归属：并发的 chat 回合 / 缓冲补发与工作回合互不误结算）", () => {
+  const chat: RouteRequestClassify = async () => ({ path: "chat", tier: "t1", waive: false, title: "解释代码", reason: "只读问答", by: "model" });
+  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation.phase;
+  const turnText = (before: number): string => textChunks(h!.updates.slice(before));
+  /** 回合结算探针：done 在响应到达后（微任务冲刷后）为真 */
+  const track = (p: Promise<{ stopReason: string }>): { p: Promise<{ stopReason: string }>; done: boolean } => {
+    const t = { p, done: false };
+    p.then(() => (t.done = true), () => (t.done = true));
+    return t;
+  };
+  /** 负向断言前的静置：SDK 的响应投递按消息逐任务推进，提前结算的响应要过几个任务才到客户端 */
+  const settleSoon = (): Promise<void> => new Promise((r) => setTimeout(r, 60));
+
+  it("㊻ 粘性续答流式期 Send Now 追问：排队的续答回合由自己的回答结算——Q2 结算不连带 Q3；Q3 的响应不早于其首帧", async () => {
+    const { project } = makeToyRepo();
+    const { factory, fake } = createFakeChat("答", { gated: true });
+    h = await connectAcp({ home: mkd("home"), classify: chat, chatSession: factory });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const q1 = h.promptText(sessionId, "这个函数是干嘛的？");
+    await waitFor(() => fake.prompts.length === 1);
+    fake.release(); // Q1 回答完毕 → 进入问答粘性
+    expect((await q1).stopReason).toBe("end_turn");
+    const q2 = track(h.promptText(sessionId, "那它为什么要用可选链？"));
+    await waitFor(() => fake.prompts.length === 2); // Q2 流式中（首帧已发）
+    const q3 = track(h.promptText(sessionId, "它和可选链是什么关系？"));
+    await settleSoon();
+    expect(q3.done).toBe(false); // 排队中：尚未开始回答
+    fake.release(); // Q2 回答完毕
+    expect((await q2.p).stopReason).toBe("end_turn");
+    await waitFor(() => fake.prompts.length === 3); // Q3 开始回答（首帧已发）
+    await settleSoon();
+    expect(q3.done).toBe(false); // Q3 的回合由 Q3 自己的回答结算——不随 Q2 结算
+    fake.release();
+    expect((await q3.p).stopReason).toBe("end_turn");
+    expect(phaseOf(sessionId)).toBe("idle");
+  });
+
+  it("㊼ 粘性续答流式期 Send Now「1 加登录页」：在途 chat 回合以 cancelled 结算并 dispose 会话；工作回合保持打开到停点（不被 chat 收尾提前结算）", async () => {
+    const { project } = makeToyRepo();
+    const { factory, fake } = createFakeChat("答", { gated: true });
+    const runner = createScriptedRunner({ hangAt: "DESIGN" });
+    h = await connectAcp({ home: mkd("home"), classify: chat, chatSession: factory, bootstrap: scripted(runner) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const q1 = h.promptText(sessionId, "这个函数是干嘛的？");
+    await waitFor(() => fake.prompts.length === 1);
+    fake.release(); // Q1 回答完毕 → 进入问答粘性
+    expect((await q1).stopReason).toBe("end_turn");
+    const q2 = h.promptText(sessionId, "那它为什么要用可选链？");
+    await waitFor(() => fake.prompts.length === 2);
+    const work = track(h.promptText(sessionId, "1 加登录页"));
+    expect((await q2).stopReason).toBe("cancelled"); // 工作路径退出问答粘性：在途续答作废
+    expect(fake.disposed).toBe(true);
+    await waitFor(() => runner.calls.some((c) => c.state === "DESIGN"));
+    await settleSoon();
+    expect(work.done).toBe(false); // run 在途：工作回合挂到停点
+    expect(phaseOf(sessionId)).toBe("run");
+    runner.release();
+    expect((await work.p).stopReason).toBe("end_turn");
+    expect(turnText(0)).toContain("⏸ GATE GATE_DESIGN");
+    expect(phaseOf(sessionId)).toBe("gate");
+  });
+
+  it("㊽ 粘性续答流式期（有排队追问）session/cancel：只结算流式中的回合（cancelled）；排队的追问照常作答并以 end_turn 结算", async () => {
+    const { project } = makeToyRepo();
+    const { factory, fake } = createFakeChat("答", { gated: true });
+    h = await connectAcp({ home: mkd("home"), classify: chat, chatSession: factory });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const q1 = h.promptText(sessionId, "这个函数是干嘛的？");
+    await waitFor(() => fake.prompts.length === 1);
+    fake.release(); // Q1 回答完毕 → 进入问答粘性
+    expect((await q1).stopReason).toBe("end_turn");
+    const q2 = h.promptText(sessionId, "那它为什么要用可选链？");
+    await waitFor(() => fake.prompts.length === 2);
+    const q3 = track(h.promptText(sessionId, "它和可选链是什么关系？"));
+    await settleSoon();
+    expect(q3.done).toBe(false);
+    await h.clientConn.agent.notify("session/cancel", { sessionId });
+    expect((await q2).stopReason).toBe("cancelled");
+    expect(fake.aborted).toBe(true);
+    await waitFor(() => fake.prompts.length === 3); // 排队的追问照常开始（首帧已发）
+    await settleSoon();
+    expect(q3.done).toBe(false); // 取消只属于流式中的那一回合
+    fake.release();
+    expect((await q3.p).stopReason).toBe("end_turn");
+  });
+
+  it("㊾ 工作路径路由期 Send Now「0 看看这是啥」：嵌套于在途 run 的只读直答结束后相位仍为 gate（事件为准），「a」可批准到 ✔", async () => {
+    const { project } = makeToyRepo();
+    const runner = createScriptedRunner({ hangAt: "VERIFY" });
+    let releaseClassify!: () => void;
+    let classifyCalls = 0;
+    const classify: RouteRequestClassify = async () => {
+      classifyCalls++;
+      if (classifyCalls === 1) await new Promise<void>((r) => (releaseClassify = r));
+      return { path: "feature", tier: "t0", waive: false, title: "补一个测试", reason: "微改动", by: "model" };
+    };
+    const { factory, fake } = createFakeChat("这是工具函数", { gated: true });
+    h = await connectAcp({ home: mkd("home"), classify, chatSession: factory, bootstrap: scripted(runner) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const work = track(h.promptText(sessionId, "补一个测试"));
+    await waitFor(() => classifyCalls === 1);
+    const before = h.updates.length;
+    expect((await h.promptText(sessionId, "0 看看这是啥")).stopReason).toBe("end_turn"); // routing 期入队
+    expect(turnText(before)).toContain("已记录");
+    releaseClassify();
+    await waitFor(() => fake.prompts.length === 1); // 带前缀的入队项重新路由 → 嵌套于在途 run 的只读直答开始
+    expect(phaseOf(sessionId)).toBe("run");
+    expect(work.done).toBe(false);
+    await waitFor(() => runner.calls.some((c) => c.state === "VERIFY"));
+    runner.release();
+    expect((await work.p).stopReason).toBe("end_turn");
+    expect(h.textChunks()).toContain("⏸ GATE GATE_MR");
+    expect(phaseOf(sessionId)).toBe("gate");
+    expect(fake.disposed).toBe(false); // 嵌套直答仍在流式
+    fake.release();
+    const convMd = join(project, ".genpi", "conversation.md");
+    await waitFor(() => existsSync(convMd) && readFileSync(convMd, "utf8").includes("看看这是啥")); // 嵌套直答收尾
+    expect(phaseOf(sessionId)).toBe("gate"); // 不被 chat 收尾改写
+    const before2 = h.updates.length;
+    expect((await h.promptText(sessionId, "a")).stopReason).toBe("end_turn");
+    expect(turnText(before2)).toContain("✔");
+    const [run] = await createFsLedger().listRuns(project);
+    expect(run.status).toBe("done");
+  });
+
+  it("㊿ 路由透传 models.router（与 TUI 同式）：<home>/.genpi/settings.json 配 models.router 后 classify 收到 opts.model", async () => {
+    const { project } = makeToyRepo();
+    const home = mkd("home");
+    mkdirSync(join(home, ".genpi"), { recursive: true });
+    writeFileSync(join(home, ".genpi", "settings.json"), JSON.stringify({ models: { router: "openai/gpt-4o-mini" } }));
+    const seen: ({ model?: string } | undefined)[] = [];
+    const classify: RouteRequestClassify = async (_text, _ctx, opts) => {
+      seen.push(opts);
+      return { path: "research", tier: "t1", waive: false, title: "看看现状", reason: "调研", by: "model" };
+    };
+    h = await connectAcp({ home, classify, bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    expect((await h.promptText(sessionId, "看看现状")).stopReason).toBe("end_turn");
+    expect(seen[0]?.model).toBe("openai/gpt-4o-mini");
+  });
+
+  // spec 清单外补充（自审）：直答流式期入队的带前缀项在连接关闭后的 chat 收尾里补发——不得在已关闭的连接上另起 run（孤儿 active 占位）
+  it("直答流式期入队「1 加登录页」后连接关闭：会话 dispose、不建 run（缓冲补发不越过关闭）", async () => {
+    const { project } = makeToyRepo();
+    const { factory, fake } = createFakeChat("答", { gated: true });
+    h = await connectAcp({ home: mkd("home"), classify: chat, chatSession: factory, bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const q1 = h.promptText(sessionId, "这个函数是干嘛的？");
+    q1.catch(() => {}); // 连接关闭后客户端侧拒绝挂起的 prompt（SDK pendingResponses 以关闭原因 reject）
+    await waitFor(() => fake.prompts.length === 1);
+    const before = h.updates.length;
+    expect((await h.promptText(sessionId, "1 加登录页")).stopReason).toBe("end_turn"); // 直答流式期（相位 routing）入队
+    expect(turnText(before)).toContain("已记录");
+    h.agentConn.close();
+    await h.clientConn.closed;
+    await settleSoon();
+    expect(fake.disposed).toBe(true);
+    expect(existsSync(join(project, ".genpi", "runs"))).toBe(false);
+    h = null; // 已关
   });
 });

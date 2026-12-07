@@ -91,7 +91,8 @@ export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, de
   async function createSession(sessionId: string, cwd: string): Promise<SessionEntry> {
     const { projectRoot, fromSubdir } = deps.resolveProjectRoot(cwd);
     const send = (u: AcpSdk.SessionUpdate) => {
-      void client?.notify(acp.CLIENT_METHODS.session_update, { sessionId, update: u });
+      // 连接关闭瞬间仍在写队列的帧会以「ACP connection closed」拒绝：无人接的拒绝会落成 crash-*-unhandled.log 噪声，此处吞掉
+      void client?.notify(acp.CLIENT_METHODS.session_update, { sessionId, update: u }).catch(() => {});
     };
     const convDeps: ConversationDeps = {
       projectRoot,

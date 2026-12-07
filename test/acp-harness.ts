@@ -136,21 +136,28 @@ export function createScriptedRunner(opts: { hangAt?: StateId; question?: boolea
 }
 
 /** 假 chat 会话：`prompt()` 发 pi 形状 `message_update.text_delta` 后 resolve；`hang` 挂到 abort()；记录 prompts/aborted/disposed。
+ *  `gated`：每次 prompt 先发首帧再各自挂起，`release()` 按序放行最早一条（多条并发回合的归属断言用）——abort() 放行全部并记 aborted。
  *  `upgrade`：模拟模型在只读会话内调升级工具 start_run——发 pi 形状 tool_execution_start/end，中间的「执行」即工厂收到的 onUpgrade（生产为 customTools.execute）。 */
 export interface FakeChat extends ChatSession {
   prompts: string[];
   aborted: boolean;
   disposed: boolean;
   onUpgrade: (p: { path: PathId; title: string; reason: string }) => void;
+  /** gated 模式：放行最早一条挂起的 prompt */
+  release(): void;
 }
-export function createFakeChat(reply: string, opts: { hang?: boolean; upgrade?: { path: PathId; title: string; reason: string } } = {}): { factory: ChatSessionFactory; fake: FakeChat } {
+export function createFakeChat(reply: string, opts: { hang?: boolean; gated?: boolean; upgrade?: { path: PathId; title: string; reason: string } } = {}): { factory: ChatSessionFactory; fake: FakeChat } {
   const subs = new Set<(ev: unknown) => void>();
   let unhang: (() => void) | null = null;
+  const gates: (() => void)[] = [];
   const fake: FakeChat = {
     prompts: [],
     aborted: false,
     disposed: false,
     onUpgrade: () => {},
+    release() {
+      gates.shift()?.();
+    },
     subscribe(cb) {
       subs.add(cb);
       return () => subs.delete(cb);
@@ -165,10 +172,12 @@ export function createFakeChat(reply: string, opts: { hang?: boolean; upgrade?: 
       }
       for (const cb of subs) cb({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: reply } });
       if (opts.hang) await new Promise<void>((resolve) => (unhang = resolve));
+      if (opts.gated) await new Promise<void>((resolve) => gates.push(resolve));
     },
     abort() {
       fake.aborted = true;
       unhang?.();
+      for (const g of gates.splice(0)) g();
     },
     dispose() {
       fake.disposed = true;
