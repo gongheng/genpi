@@ -385,13 +385,13 @@ export function crossCheckEvidence(
       }
     }
     for (const p of pinned ?? []) {
-      const r = real.find((x) => matchesClaim(p, x.command));
+      const r = real.findLast((x) => matchesClaim(p, x.command));
       if (!r) return { ok: false, note: `固定验收命令未真实执行：${p}` };
       if (r.exitCode !== 0) return { ok: false, note: `固定验收命令未通过（exit ${r.exitCode}）：${p}` };
     }
   }
   for (const c of claimed) {
-    const r = real.find((x) => matchesClaim(c.command, x.command));
+    const r = real.findLast((x) => matchesClaim(c.command, x.command));
     if (!r) {
       if (state === "VERIFY") return { ok: false, note: `证据无法机器复核（未见真实执行）：${c.command}` };
       continue;

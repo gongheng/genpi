@@ -216,6 +216,19 @@ describe("step-runner", () => {
     expect(crossCheckEvidence([], realP, "VERIFY", ["npm test"]).ok).toBe(true);
   });
 
+  it("⑧c 同命令多跑取最近一次（契约 4 注释既定）：先红后绿自报绿 → pass；先绿后红自报绿 → fail；pinned 同理", () => {
+    const run = (exitCode: number): CommandEvidence => ({ command: "npm test", exitCode, outputTail: "" });
+    // 合法：步内先红（1）、修好后再跑绿（0），自报最近一次 0
+    expect(crossCheckEvidence([run(0)], [run(1), run(1), run(0)], "VERIFY").ok).toBe(true);
+    // 伪造：先绿（0）后跑坏（1）却自报 0
+    const forged = crossCheckEvidence([run(0)], [run(0), run(1)], "VERIFY");
+    expect(forged.ok).toBe(false);
+    expect(forged.note).toContain("证据与真实执行不符");
+    // pinned：先红后绿 → 过；先绿后红 → 未通过
+    expect(crossCheckEvidence([], [run(1), run(0)], "VERIFY", ["npm test"]).ok).toBe(true);
+    expect(crossCheckEvidence([], [run(0), run(1)], "VERIFY", ["npm test"]).ok).toBe(false);
+  });
+
   it("⑩ 恒真式/平凡命令识别（A1① + 证据强制 II：拒掩错复合与平凡命令，放行 pipefail 管道与不掩错构造）", () => {
     const deny = [
       "npm test || true",
