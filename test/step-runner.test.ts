@@ -450,6 +450,22 @@ describe("step-runner", () => {
       setSessionFactoryForTest(null);
     }
   });
+
+  it("⑲ DEBUG 回归：command 值为合法 YAML 引号标量 / 带行尾注释 → 解析后与真实执行串逐字相等（否则 'test 躲不过 masksExitCode 白名单被判恒真式、matchesClaim 对不上）", () => {
+    const r = parseResult(
+      "正文\n```yaml\nok: true\nsummary: s\nartifacts: []\nevidence:\n  - command: 'test \"$(git rev-parse main)\" = \"abc\"'\n    exitCode: 0\n    outputTail: (no output)\n  - command: git log --oneline -3   # 佐证\n    exitCode: 0\n    outputTail: x\n  - command: \"npm test\"   # 双引号+注释\n    exitCode: 0\n    outputTail: ok\n  - command: 'git branch -r --list ''origin/feature/*'''\n    exitCode: 0\n    outputTail: x\n  - command: \"test \\\"$(git rev-parse main)\\\" = \\\"abc\\\"\"\n    exitCode: 0\n    outputTail: x\n  - command: npm run build\n    exitCode: 0\n    outputTail: ok\n```\n后记",
+    );
+    expect(r.evidence.map((e) => e.command)).toEqual([
+      'test "$(git rev-parse main)" = "abc"',
+      "git log --oneline -3",
+      "npm test",
+      "git branch -r --list 'origin/feature/*'",
+      'test "$(git rev-parse main)" = "abc"',
+      "npm run build",
+    ]);
+    expect(masksExitCode(r.evidence[0]!.command)).toBe(false);
+    expect(crossCheckEvidence(r.evidence, r.evidence, "VERIFY").ok).toBe(true);
+  });
 });
 
 /** 构造 bash 真实执行事件对（start+end）。 */
