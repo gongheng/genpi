@@ -481,6 +481,18 @@ export function extractQuestions(text: string): string[] {
   return qs;
 }
 
+/** 结果块标量去壳（受限 YAML 子集）：成对 '…' / "…" → 取内文（'' 与 \" 为转义引号）；裸标量 → 去行尾 ` #…` 注释
+ *  （YAML 语义：裸标量中空白后的 # 即注释起点）。缺此步则合法引号形态的 command 与真实执行串对不上，且
+ *  `'test "$(…)"` 进不了 masksExitCode 的 test 白名单——被误判恒真式（DEBUG 回归 ⑲）。 */
+function yamlScalar(v: string): string {
+  const s = v.trim();
+  const single = s.match(/^'((?:[^']|'')*)'/);
+  if (single) return single[1].replace(/''/g, "'");
+  const dbl = s.match(/^"((?:[^"\\]|\\.)*)"/);
+  if (dbl) return dbl[1].replace(/\\(["\\])/g, "$1");
+  return s.replace(/\s+#.*$/, "").trim();
+}
+
 /** 解析末尾 yaml 结果块（受限子集手写解析，避免引入 yaml 依赖）。 */
 export function parseResult(text: string): StepResult {
   const blocks = [...text.matchAll(/```yaml\r?\n([\s\S]*?)```/g)];
@@ -512,7 +524,7 @@ export function parseResult(text: string): StepResult {
       inEvidence = true;
     } else if (inEvidence && m(/^\s*-\s+command:\s*(.*)$/)) {
       if (cur) result.evidence.push(cur as { command: string; exitCode: number; outputTail: string });
-      cur = { command: m(/^\s*-\s+command:\s*(.*)$/)![1].trim() };
+      cur = { command: yamlScalar(m(/^\s*-\s+command:\s*(.*)$/)![1]) };
     } else if (cur && m(/^\s+exitCode:\s*(-?\d+)/)) {
       cur.exitCode = Number(m(/^\s+exitCode:\s*(-?\d+)/)![1]);
     } else if (cur && m(/^\s+outputTail:\s*(.*)$/)) {
