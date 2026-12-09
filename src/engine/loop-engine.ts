@@ -1,7 +1,7 @@
 // LoopEngine——产品核心深模块：状态机驱动、GATE 死等、fail budget、单活跃锁、steering 队列
 // 契约 3（GATE 无 decide 不转移）/ 6（budget 耗尽 STOP）/ 13（steering 边界注入）/ 15（单活跃 run）
 import { basename, join } from "node:path";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { ResolvedConfig } from "../config";
 import type { EngineEvent, GateDecision, PathId, RunId, RunRecord, StateId, StepEvent, StepResult, StepRunner, StepSpec, Tier } from "../types";
 import type { Ledger } from "./ledger";
@@ -566,7 +566,15 @@ export class LoopEngine {
       tasksMd = readFileSync(tasksPath, "utf8");
       tasks = parseUnchecked(tasksMd);
     }
-    if (tasks.length === 0) return { ok: true, summary: "任务清单已全部勾选", artifacts: ["tasks.md"], evidence: [] };
+    if (tasks.length === 0) {
+      // 契约 23：全勾选后 VERIFY 失败→DEBUG→回修复态，有诊断就必须真跑一步（#instruction 的诊断注入只在 #runStep 内生效）；
+      // 此前此处无条件短路：零 step 直通 REVIEW→VERIFY 原样重跑，诊断无人读，直至 budget 耗尽 STOP（engine ㊽）
+      const diagnosis = join(runDir, "diagnosis-latest.md");
+      if (!existsSync(diagnosis)) return { ok: true, summary: "任务清单已全部勾选", artifacts: ["tasks.md"], evidence: [] };
+      const fix = await this.#runStep(runDir, runId, def, state, request, worktree, "# 修复步\n任务清单已全部勾选，但上次 VERIFY 失败——按下方诊断修复后重跑失败的验收命令确认红转绿；不勾动任务行、不做无关改动", tier);
+      if (fix.ok) rmSync(diagnosis, { force: true }); // 修复成功即消费；失败/中断保留供重试
+      return fix;
+    }
     let last: StepResult = { ok: true, summary: "", artifacts: ["tasks.md"], evidence: [] };
     let usage: { input: number; output: number } | undefined; // T38/D6：逐任务用量聚合
     for (const t of tasks) {
