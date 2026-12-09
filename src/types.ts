@@ -83,6 +83,7 @@ export type EngineEvent =
   | { type: "budget_changed"; runId: RunId; state: StateId; remaining: number }
   | { type: "run_stopped"; runId: RunId; reason: string }
   | { type: "run_warning"; runId: RunId; /** 非致命警告上屏（如 pinned 验收命令被剔除）：需用户可见但不阻断循环 */ note: string }
+  | { type: "run_notice"; runId: RunId; /** 信息性上屏（契约 31：GATE_MR 批准后自动合并/清理结果，含 PR URL）：非警告、不阻断循环 */ note: string }
   | { type: "run_done"; runId: RunId; summary: string; /** 全程 token 用量（日常手感#4：run 级成本总账） */ usage?: { input: number; output: number } };
 
 export interface RunRecord {

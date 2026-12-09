@@ -78,6 +78,9 @@ describe("worktree + MR", () => {
     expect(dirty).toContain("未提交变更");
     expect(dirty).toContain("dirty.txt");
     expect(await ops.mrPreview(wt.path, "deadbeef")).toBeNull(); // 预览失败不抛错（契约 14 精神）
+    // 契约 31：批准的含义变了——首行必须在批之前告知「推送 → 建 PR → 自动合并 → 清理」
+    expect(preview?.split("\n")[0]).toContain("自动合并");
+    expect(preview).toContain("清理 worktree 与本地/远端分支");
   });
 
   it("② 无 gh 时降级 manual + compare URL，run 不失败（契约 14）", async () => {
@@ -315,5 +318,73 @@ describe("worktree + MR", () => {
     const r = await p;
     expect(r.code).not.toBe(0);
     expect(Date.now() - t0).toBeLessThan(2000); // 立即终止（而非等满 5s）
+  });
+
+  it("⑫ 批准即合并 mergeAndClean（契约 31，fake exec）：命令序 rev-parse → gh pr merge <url> --rebase --match-head-commit <sha> → gh pr view → 本地清理 → push origin --delete；merge 非 0 / state≠MERGED → 零删除；远端删除失败 → ok:true 带 note；全程无 --force/--admin", async () => {
+    const base = { "rev-parse --abbrev-ref": { code: 0, out: "feature/r1\n" }, "rev-parse HEAD": { code: 0, out: "abc123def\n" } };
+    const run = async (answers: Record<string, { code: number; out: string }>) => {
+      const cmds: string[] = [];
+      const exec: ExecFn = async (_cwd, cmd) => {
+        cmds.push(cmd);
+        const hit = Object.entries({ ...base, ...answers }).find(([k]) => cmd.includes(k));
+        return hit ? hit[1] : { code: 0, out: "" };
+      };
+      const ops = createGitOps(exec, { ghPath: "gh" });
+      const r = await ops.mergeAndClean("/proj", "/proj/.worktrees/r1", { runId: "r1", prUrl: "https://github.com/a/b/pull/7" });
+      return { cmds, r };
+    };
+    const i = (cmds: string[], s: string) => cmds.findIndex((c) => c.includes(s));
+    const deletions = (cmds: string[]) => cmds.some((c) => c.includes("worktree remove") || c.includes("branch -D") || c.includes("--delete"));
+    // 成功：命令序 + 合并命令形态 + note
+    const okRun = await run({
+      "pr merge": { code: 0, out: "✓ Rebased and merged pull request #7\n" },
+      "pr view": { code: 0, out: "MERGED\n" },
+      "branch -r --contains": { code: 0, out: "origin/feature/r1\n" },
+      "push origin --delete": { code: 0, out: "- [deleted]         feature/r1\n" },
+    });
+    expect(okRun.r).toEqual({ ok: true, note: "PR 已合并（rebase）；worktree 已删；分支已删：feature/r1；远端分支已删", prUrl: "https://github.com/a/b/pull/7" });
+    expect(i(okRun.cmds, "rev-parse --abbrev-ref")).toBe(0);
+    expect(i(okRun.cmds, "rev-parse HEAD")).toBe(1);
+    expect(okRun.cmds[2]).toBe('"gh" pr merge "https://github.com/a/b/pull/7" --rebase --match-head-commit "abc123def"');
+    expect(okRun.cmds[3]).toBe('"gh" pr view "https://github.com/a/b/pull/7" --json state --jq .state');
+    expect(i(okRun.cmds, "worktree remove")).toBeGreaterThan(3); // 本地清理在 MERGED 确认之后
+    expect(i(okRun.cmds, "branch -D")).toBeGreaterThan(i(okRun.cmds, "worktree remove"));
+    expect(i(okRun.cmds, "worktree prune")).toBeGreaterThan(i(okRun.cmds, "branch -D")); // executeCleanup 收尾 prune
+    expect(i(okRun.cmds, "push origin --delete")).toBeGreaterThan(i(okRun.cmds, "branch -D")); // 本地先于远端（防丢检查有效）
+    expect(okRun.cmds.at(-1)).toContain("push origin --delete"); // 远端分支删除是最后一步
+    expect(okRun.cmds.filter((c) => c.includes("--delete"))).toHaveLength(1);
+    expect(okRun.cmds.some((c) => c.includes("--force") || c.includes("--admin"))).toBe(false);
+    // gh pr merge 非 0（保护分支/冲突/鉴权）→ 零删除
+    const failMerge = await run({ "pr merge": { code: 1, out: "X Pull request #7 is not mergeable: base branch policy prohibits the merge\n" } });
+    expect(failMerge.r.ok).toBe(false);
+    expect(failMerge.r.note).toContain("合并失败(exit 1)");
+    expect(deletions(failMerge.cmds)).toBe(false);
+    expect(failMerge.cmds.some((c) => c.includes("pr view"))).toBe(false);
+    // merge 返回 0 但 PR 状态非 MERGED → 零删除（破坏性动作只认 PR 状态）
+    const notMerged = await run({ "pr view": { code: 0, out: "OPEN\n" } });
+    expect(notMerged.r.ok).toBe(false);
+    expect(notMerged.r.note).toContain("OPEN");
+    expect(deletions(notMerged.cmds)).toBe(false);
+    // 合并成功、远端删除失败：本地已清，note 记，不判失败
+    const delFail = await run({ "pr view": { code: 0, out: "MERGED\n" }, "branch -r --contains": { code: 0, out: "origin/feature/r1\n" }, "push origin --delete": { code: 1, out: "error: unable to delete 'feature/r1': remote ref does not exist\n" } });
+    expect(delFail.r.ok).toBe(true);
+    expect(delFail.r.note).toContain("远端分支未删");
+    expect(delFail.cmds.some((c) => c.includes("worktree remove"))).toBe(true);
+  });
+
+  it("⑬ 批准即合并·无 gh（真实 git 仓，ghPath 不存在）：ok:false 且 worktree/分支原样（零删除）", async () => {
+    const { project } = makeRepo();
+    const exec = createShellExec();
+    const ops = createGitOps(exec, { ghPath: "/nonexistent/gh" });
+    const runId = "20260214-1900-feature-merge";
+    const wt = await ops.ensureWorktree(project, runId, "feature/", ".worktrees/");
+    writeFileSync(join(wt.path, "fix.txt"), "fix\n");
+    sh(`git add -A && git commit -m fix`, wt.path);
+    sh(`git -C ${JSON.stringify(wt.path)} push -u origin "feature/${runId}"`);
+    const r = await ops.mergeAndClean(project, wt.path, { runId, prUrl: "https://github.com/a/b/pull/7" });
+    expect(r.ok).toBe(false);
+    expect(r.note).toContain("合并失败");
+    expect(existsSync(wt.path)).toBe(true);
+    expect(execSync(`git -C ${JSON.stringify(project)} rev-parse --verify "feature/${runId}"`, { encoding: "utf8" }).trim()).toMatch(/^[0-9a-f]{7,40}$/);
   });
 });

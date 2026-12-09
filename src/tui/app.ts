@@ -369,6 +369,9 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       case "run_warning":
         say(`⚠ ${e.note}`); // 非致命警告（如 pinned 验收被剔除）：上屏不阻断
         break;
+      case "run_notice":
+        say(`ℹ ${e.note}`); // 信息性上屏（契约 31：自动合并/清理结果，含 PR URL）
+        break;
       default:
         break;
     }

@@ -179,6 +179,8 @@ export function mapEngineEvent(e: EngineEvent, ctx: MapContext): { updates: Sess
       return { updates: [msg(`⏹ ${e.reason}（台账已存，可「继续」续跑）`)], stop: "stopped" };
     case "run_warning":
       return { updates: [msg(`⚠ ${e.note}`)] }; // 非致命警告上屏不结束回合
+    case "run_notice":
+      return { updates: [msg(`ℹ ${e.note}`)] }; // 信息性上屏（契约 31 自动合并结果）不结束回合
     default:
       return NONE; // budget_changed / step_tool（工具卡另有事件）/ gate_resolved：footer 等价物是步摘要行，plan 更新为非目标
   }

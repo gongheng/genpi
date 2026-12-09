@@ -66,7 +66,8 @@ export function createGitOps(exec: ExecFn, opts: GitOpsOptions = {}): GitOps {
       const diff = await exec(worktreeDir, `git diff --stat "${base}..HEAD"`);
       if (log.code !== 0 && diff.code !== 0) return null; // 预览失败不阻塞门禁（契约 14 精神）
       const commits = log.code === 0 ? log.out.trim().split("\n").filter(Boolean) : [];
-      const parts: string[] = [];
+      // 契约 31：批准的含义变了（推送 → 建 PR → 自动合并 → 清理），必须在批之前可见
+      const parts: string[] = ["批准后：推送 → 建 PR → 自动合并（rebase）→ 清理 worktree 与本地/远端分支"];
       // 提交完整性机器检查：push 只推 commit，未提交/零提交会让 MR 缺内容甚至为空
       if (commits.length === 0) parts.push("⚠ 基线后零提交：MR 将为空（实施内容未提交？）");
       const st = await exec(worktreeDir, "git status --porcelain");
@@ -105,6 +106,30 @@ export function createGitOps(exec: ExecFn, opts: GitOpsOptions = {}): GitOps {
       if (mr.code !== 0) return { mode: "manual", url: compare };
       const url = mr.out.trim().split("\n").filter((l) => l.startsWith("http")).at(-1);
       return { mode: "mr", url: url ?? compare };
+    },
+
+    async mergeAndClean(projectRoot, worktreeDir, o) {
+      // 分支名与 head 自读（pushAndMr 内部算过但不返回），不依赖 branchPrefix 拼接
+      const br = await exec(worktreeDir, "git rev-parse --abbrev-ref HEAD");
+      const sha = await exec(worktreeDir, "git rev-parse HEAD");
+      const branch = br.out.trim();
+      const headSha = sha.out.trim();
+      if (br.code !== 0 || sha.code !== 0 || !branch || !headSha) {
+        return { ok: false, note: `读取分支/head 失败：${(br.out || sha.out).trim().slice(-80)}`, prUrl: o.prUrl };
+      }
+      // 破坏性动作只认 PR 状态，不认上一步退出码：合并非 0 / state≠MERGED 均零删除
+      const merge = await exec(worktreeDir, `"${gh}" pr merge "${o.prUrl}" --rebase --match-head-commit "${headSha}"`);
+      if (merge.code !== 0) return { ok: false, note: `合并失败(exit ${merge.code})：${merge.out.trim().slice(-160)}`, prUrl: o.prUrl };
+      const view = await exec(worktreeDir, `"${gh}" pr view "${o.prUrl}" --json state --jq .state`);
+      if (view.code !== 0 || view.out.trim() !== "MERGED") {
+        return { ok: false, note: `合并命令已返回但 PR 状态为 ${view.out.trim() || "未知"}，未执行任何删除`, prUrl: o.prUrl };
+      }
+      // 本地清理复用 executeCleanup：已推送检查（branch -r --contains）在远端分支尚在时通过 → worktree remove（无 force，脏则既有策略兜底）→ branch -D → prune
+      const [local] = await executeCleanup(exec, projectRoot, [{ runId: o.runId, status: "done", worktree: worktreeDir, branch, dirExists: true }]);
+      // 远端分支：失败 / 不存在只记 note 不判失败（仓库若开了 deleteBranchOnMerge 则已被平台删）
+      const del = await exec(projectRoot, `git push origin --delete "${branch}"`);
+      const remoteNote = del.code === 0 ? "远端分支已删" : `远端分支未删（可能已被平台删除）：${del.out.trim().slice(-80)}`;
+      return { ok: Boolean(local?.ok), note: `PR 已合并（rebase）；${local?.note ?? "本地清理无结果"}；${remoteNote}`, prUrl: o.prUrl };
     },
   };
 }
