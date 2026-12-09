@@ -293,7 +293,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 20 | 风险分级：feature 判 T0/T1/T2 落台账，T0 短链仅 MR 门，T2 强制回滚预案/安全轴，存疑就高 | router ⑨ + engine ⑰⑱ + chainFor |
 | 21 | CLARIFY 豁免：需求证据完整直入 DESIGN，理由落史；默认不豁免 | router ⑩ + engine ⑲ |
 | 22 | prd 路径：只读产出 prd.md，GATE_PRD 人工批准，无 worktree/无 MR，无 git 可跑 | router ⑥⑦⑧ + engine ⑳ + resources ④ |
-| 23 | VERIFY 失败转 DEBUG 诊断→回修复态携诊断→再验证；VERIFY budget 封顶循环 | engine ㉒ + paths.debugTo |
+| 23 | VERIFY 失败转 DEBUG 诊断→回修复态携诊断→再验证；VERIFY budget 封顶循环 | engine ㉒㊽ + paths.debugTo |
 | 24 | 上下文连续性：滚动摘要注入 + followUp 承接（前轮需求/产物注入，research 续写不重写）；resume 从台账重建承接（v1.10） | router ⑭ + engine ㉓㉔ |
 | 24a | 用量记账：每步 token 用量入事件与台账，步末摘要与 /genpi log 可见（v1.10） | step-runner message_end 聚合 + fmtUsage |
 | 25 | PLAN 产物机器校验：tasks.md 含 `- [ ]` 行才放行（缺则 fail 携原因注入重试）；IMPLEMENT 入口三态——零可解析 ≠ 全部勾完，皆无 checkbox 行先重写再逐任务（有界） | engine #runPlan/#repairTasksFormat + tasks.hasCheckboxTasks |

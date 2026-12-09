@@ -1220,4 +1220,48 @@ describe("IMPLEMENT 逐任务循环", () => {
     expect(c.events.some((e) => e.type === "run_notice")).toBe(false);
     expect(c.events.at(-1)).toMatchObject({ type: "run_done" });
   });
+
+  it("㊽ 契约 23 补强：tasks.md 全勾选后 VERIFY 失败→DEBUG→IMPLEMENT 真跑修复步携诊断并消费诊断文件（此前入口短路零 step→REVIEW/VERIFY 指令逐字重跑直至 budget 耗尽）；修复步失败则保留诊断供重试", async () => {
+    const runDirOf = (spec: StepSpec) => /# 运行目录: (.+)/.exec(spec.instruction)?.[1] ?? "";
+    const tasks = (spec: StepSpec) => writeFileSync(join(runDirOf(spec), "tasks.md"), "# 任务\n\n- [ ] T1 唯一任务——文件：a.ts；验收命令：`npm test`\n"); // 真实 PLAN 产物（㉒ 的假世界不写 tasks.md，走「无清单则单步」分支，全勾选场景未覆盖）
+    // 修复步成功：任务步 + 修复步两步；修复步指令携诊断；引擎消费诊断（不依赖模型删文件）；再审再验后 done
+    const w = makeWorld((spec, n) => {
+      if (spec.state === "PLAN") return tasks(spec), { result: ok() };
+      if (spec.state === "VERIFY") return { result: n === 1 ? fail : ok() };
+      if (spec.state === "DEBUG") {
+        writeFileSync(join(runDirOf(spec), "diagnosis-latest.md"), "根因：验收命令编码提交数预测");
+        return { result: ok() };
+      }
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    await engine.decide(runId, { kind: "approve" });
+    await engine.decide(runId, { kind: "approve" });
+    const impl = w.runner.calls.filter((s) => s.state === "IMPLEMENT");
+    expect(impl).toHaveLength(2); // 此前：全勾选短路，第二步不存在
+    expect(impl[1].instruction).toContain("diagnosis-latest.md"); // 修复步携带诊断注入
+    expect(existsSync(join(w.projectRoot, ".genpi", "runs", runId, "diagnosis-latest.md"))).toBe(false); // 修复成功即消费
+    const entered = w.events.filter((e) => e.type === "state_entered").map((e) => (e as { state: string }).state);
+    const vIdx = entered.indexOf("VERIFY");
+    expect(entered.slice(vIdx, vIdx + 4)).toEqual(["VERIFY", "DEBUG", "IMPLEMENT", "REVIEW"]);
+    expect(JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")).status).toBe("done");
+    // 修复步失败：诊断保留供重试（IMPLEMENT budget 扣减后重入，再携诊断）
+    const w2 = makeWorld((spec, n) => {
+      if (spec.state === "PLAN") return tasks(spec), { result: ok() };
+      if (spec.state === "VERIFY") return { result: n === 1 ? fail : ok() };
+      if (spec.state === "DEBUG") {
+        writeFileSync(join(runDirOf(spec), "diagnosis-latest.md"), "根因：X");
+        return { result: ok() };
+      }
+      if (spec.state === "IMPLEMENT" && n === 2) return { result: fail };
+      return { result: ok() };
+    });
+    const e2 = new LoopEngine(w2.deps);
+    const r2 = await e2.start("feature", w2.request);
+    await e2.decide(r2, { kind: "approve" });
+    await e2.decide(r2, { kind: "approve" });
+    expect(w2.runner.calls.filter((s) => s.state === "IMPLEMENT").map((s) => s.instruction.includes("diagnosis-latest.md"))).toEqual([false, true, true]); // 败后重入仍携诊断
+    expect(existsSync(join(w2.projectRoot, ".genpi", "runs", r2, "diagnosis-latest.md"))).toBe(false); // 重试成功后消费
+  });
 });
