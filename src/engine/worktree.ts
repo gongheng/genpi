@@ -129,9 +129,27 @@ export function createGitOps(exec: ExecFn, opts: GitOpsOptions = {}): GitOps {
       // 远端分支：失败 / 不存在只记 note 不判失败（仓库若开了 deleteBranchOnMerge 则已被平台删）
       const del = await exec(projectRoot, `git push origin --delete "${branch}"`);
       const remoteNote = del.code === 0 ? "远端分支已删" : `远端分支未删（可能已被平台删除）：${del.out.trim().slice(-80)}`;
-      return { ok: Boolean(local?.ok), note: `PR 已合并（rebase）；${local?.note ?? "本地清理无结果"}；${remoteNote}`, prUrl: o.prUrl };
+      // REVIEW 返修 R1：合并发生在远端，本地 base 不会自己快进，而下一个 run 的 worktree 建在主仓 HEAD 上——置于远端删除之后：
+      // fetch --prune 若先于本地清理会删掉 origin/<branch> 跟踪引用，使 executeCleanup 的防丢检查误判「未推送」
+      const syncNote = await syncLocalBase(exec, gh, projectRoot, o.prUrl);
+      // REVIEW 返修 R2：MERGED 已确认、代码已在 base——此后本地/远端清理失败只是待回收项（genpi clean 可补），不记 merge_failed
+      return { ok: true, note: `PR 已合并（rebase）；${local?.note ?? "本地清理无结果"}；${remoteNote}；${syncNote}`, prUrl: o.prUrl };
     },
   };
+}
+
+/** REVIEW 返修 R1：远端合并后把主仓 base 同步到 origin（fetch --prune + ff-only）。
+ * 仅当主仓恰在 base 分支时才动工作树（不在用户没预期的分支上 merge）；读 base 失败 / 不在 base / ff 失败只记 note 并给手动出路，不判失败。 */
+async function syncLocalBase(exec: ExecFn, gh: string, projectRoot: string, prUrl: string): Promise<string> {
+  const baseR = await exec(projectRoot, `"${gh}" pr view "${prUrl}" --json baseRefName --jq .baseRefName`);
+  const base = baseR.out.trim();
+  if (baseR.code !== 0 || !base) return `本地基线未同步（读取 PR base 失败）：${baseR.out.trim().slice(-80)}`;
+  const manual = `手动 git fetch --prune && git merge --ff-only origin/${base}`;
+  const cur = await exec(projectRoot, "git branch --show-current");
+  if (cur.code !== 0 || cur.out.trim() !== base) return `本地基线未同步（主仓当前在 ${cur.out.trim() || "detached HEAD"}，非 ${base}）：${manual}`;
+  const fetch = await exec(projectRoot, "git fetch origin --prune");
+  const ff = fetch.code === 0 ? await exec(projectRoot, `git merge --ff-only "origin/${base}"`) : fetch;
+  return ff.code === 0 ? `本地 ${base} 已快进至 origin/${base}` : `本地基线未同步（${ff.out.trim().slice(-80)}）：${manual}`;
 }
 
 /** origin URL → 平台 host（github/gitee/gitlab 之一；其余 null）——MR CLI 选择与 compare URL 共用。 */
