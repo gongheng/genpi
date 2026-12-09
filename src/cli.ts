@@ -32,12 +32,14 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi install <source> | uninstall <名称>（别名 remove）| list | update [名称]
 
 TUI 内（单输入框，相位决定语义）：
-  直接描述需求                → 自动路由 feature/bugfix/research/prd（模型判断，启发式兑底）
+  直接描述需求                → 自动路由 feature/bugfix/research/prd/ops（模型判断，启发式兜底）
   0 <问题>                    → 直答：不建 run、不落文档、会话只读（read/grep/find/ls）
-  1|2|3|4 <需求>              → 强制路径 feature/bugfix/research/prd（零路由延迟）
+  1|2|3|4|5 <需求>            → 强制路径（零路由延迟）：1 feature · 2 bugfix · 3 research · 4 prd · 5 ops
+                                ops = 运维直通：合并 PR/分支、清理分支/worktree 在主仓直接执行，不建 worktree/分支/PR
   直答后的问句形追问          → 粘性续答，不重路由
   运行中直接打字              → steering 插话（路由中输入入队不丢字）
   ⏸ 门禁：a 批准 · c <意见> 打回 · r 终止 · p 预览
+                                GATE_MR 批准 = 推送 → 建 PR → 自动合并（rebase）→ 清理 worktree 与本地/远端分支
   ESC 中断当前步骤（run 搁置可续）· Ctrl-C ×2 退出（台账实时落盘）
   /genpi log [n]              → 转移史（路由决策/预算/验证诊断）
   /genpi-stop                 → 运行中：搁置可续；欢迎期对搁置 run：真丢弃

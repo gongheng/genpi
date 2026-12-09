@@ -17,7 +17,7 @@
 | 复用税 | 工作流技能随项目拷贝，副本漂移 | `npm i -g genpi` 装一次处处用，项目内**零引用零拷贝** |
 | 纪律可绕过 | GATE 门禁/fail budget/两阶段 done 靠提示词，模型可"合理化"绕过 | 状态机/门禁/预算是**机器代码**，模型无法自我放行 |
 
-设计哲学一句话：**引擎是本体（纪律=代码），方法论是弹药（11 份 md 按状态注入）**。
+设计哲学一句话：**引擎是本体（纪律=代码），方法论是弹药（12 份 md 按状态注入）**。
 
 ---
 
@@ -26,7 +26,7 @@
 读懂下面五个概念，就读懂了 genpi 的一半：
 
 1. **run**：一次需求交付的完整循环。唯一实体，台账落盘于 `<项目根>/.genpi/runs/<runId>/`（runId 形如 `20261031-1632-feature-add-login`）。同一项目同时**最多一个活跃 run**（契约 15，`active.lock` wx 原子占位：两实例并发 start/resume 不再双双通过）。
-2. **路径（path）× 状态机**：需求路由到四条路径之一（另设 chat 闲聊放行出口），每条路径是一张**纯数据转移表**（`src/engine/paths.ts`）：
+2. **路径（path）× 状态机**：需求路由到五条路径之一（另设 chat 闲聊放行出口），每条路径是一张**纯数据转移表**（`src/engine/paths.ts`）：
 
    ```text
    feature : INIT → CLARIFY → DESIGN → [GATE_DESIGN] → PLAN → IMPLEMENT → REVIEW → VERIFY → [GATE_MR] → ARCHIVE → DONE
@@ -35,6 +35,7 @@
    bugfix  : INIT → REPRODUCE → ROOT_CAUSE → FIX → REVIEW → VERIFY → [GATE_MR] → ARCHIVE → DONE
    research: INIT → RESEARCH → DONE          （只读、无门禁——结论即交付，v1.5）
    prd     : INIT → PRD → [GATE_PRD] → DONE   （只读产出 prd.md，一道人工批准，v1.9）
+   ops     : INIT → CLARIFY → EXECUTE → DONE  （运维直通：合并/清理在主仓直接执行，不建 worktree/分支/PR，无门禁，v2.7）
    ```
 3. **GATE（门禁）**：状态机在此**暂停死等**人工 `decide()`——approve 进下一态 / request_changes 回退携注（不扣预算）/ reject 终止。引擎代码强制，模型输出**永远**不能放行（契约 3）。
 4. **fail budget**：每工作态默认 3 次**连续**失败额度（v1.10 语义澄清：任务推进或状态成功即重置；VERIFY 例外——为诊断循环 VERIFY→DEBUG→修复→再验证累计封顶），扣完 run 转 stopped 转人工，绝不无限重试（契约 6/23）。用户中断（escape）≠失败，不扣预算（契约 19）。
@@ -55,14 +56,14 @@
                     ┌───────────▼──────────────────────────────┐
    交互层            │ tui/app.ts      pi InteractiveMode 编排扩展│  ← 渲染全部委托 pi
                     │ tui/screens.ts  纯函数：消息/门禁块格式化    │
-                    │ router.ts       需求→四路径+chat（模型/前缀  │
+                    │ router.ts       需求→五路径+chat（模型/前缀  │
                     │                 /启发式，router 角色小模型）  │
                     └───────────┬──────────────────────────────┘
                                 │ engine.start/resume/decide/steer/abort/stop
                     ┌───────────▼──────────────────────────────┐
    引擎层（核心）     │ engine/loop-engine.ts  ★状态机驱动/GATE/  │
                     │    budget/steering/pinned 验收/依赖引导    │
-                    │ engine/paths.ts        四路径转移表（数据）  │
+                    │ engine/paths.ts        五路径转移表（数据）  │
                     │ engine/ledger.ts       台账读写             │
                     │ engine/tasks.ts        tasks.md 勾选/验收解析│
                     │ engine/worktree.ts     worktree 隔离+MR+清理 │
@@ -71,7 +72,7 @@
                            │ StepRunner(seam)     │ ResourceProvider
                     ┌──────▼──────────┐   ┌───────▼─────────────┐
    执行层            │ agent/          │   │ resources/          │
-                    │ step-runner.ts  │   │ 11 份方法论 md+索引   │
+                    │ step-runner.ts  │   │ 12 份方法论 md+索引   │
                     │ pi SDK 唯一适配点│   │ （preamble 每步必带） │
                     │ 证据/产物校验    │   └─────────────────────┘
                     └──────┬──────────┘
@@ -81,19 +82,19 @@
                     └─────────────────┘
 ```
 
-### 3.2 模块清单（全部源码 ~2720 行 + 11 份方法论）
+### 3.2 模块清单（全部源码 ~2720 行 + 12 份方法论）
 
 | 文件 | 行数 | 一句话职责 | 关键契约 |
 | --- | --- | --- | --- |
 | `src/types.ts` | 97 | **单一类型源**：StateId/StepSpec（artifactRoots/verifyCommands）/StepResult（usage）/EngineEvent/RunRecord/Tier | — |
-| `src/engine/paths.ts` | 66 | 四路径状态与门禁**纯数据表** + tier 链变体（chainFor） | 3/5/20/22 |
+| `src/engine/paths.ts` | 66 | 五路径状态与门禁**纯数据表** + tier 链变体（chainFor） | 3/5/20/22/30 |
 | `src/engine/ledger.ts` | 116 | 台账：runId 生成（title slug）/run.json 读写/phase-history append（含 usage）/会话滚动摘要 | 2/12/24 |
-| `src/engine/loop-engine.ts` | 487 | ★核心深模块：drive 循环/GATE 死等/budget（连续语义）/steering/中断/tier 链路由与豁免/pinned 验收注入/worktree 依赖引导/用量落账/PLAN 产物校验与 IMPLEMENT 入口三态 | 3/6/13/15/19/20/21/23/24/25 |
+| `src/engine/loop-engine.ts` | 487 | ★核心深模块：drive 循环/GATE 死等/budget（连续语义）/steering/中断/tier 链路由与豁免/pinned 验收注入/worktree 依赖引导/用量落账/PLAN 产物校验与 IMPLEMENT 入口三态/ops EXECUTE 指令/批准即合并编排 | 3/6/13/15/19/20/21/23/24/25/30/31 |
 | `src/engine/tasks.ts` | 45 | tasks.md 未勾选任务解析/回写勾选/验收命令提取（pinned 源） | — |
-| `src/engine/worktree.ts` | 162 | ensureWorktree（created 标志+setup 引导）/mrPreview(提交完整性)/pushAndMr(降级)/planCleanup+executeCleanup | 5/8/14 |
+| `src/engine/worktree.ts` | 162 | ensureWorktree（created 标志+setup 引导）/mrPreview(提交完整性+批准后果告知)/pushAndMr(降级)/mergeAndClean(批准即合并：rebase 合并→确认 MERGED→本地/远端清理)/planCleanup+executeCleanup | 5/8/14/31 |
 | `src/agent/step-runner.ts` | 373 | **pi SDK 唯一适配点**：StepSpec→AgentSession→事件流；证据交叉校验+恒真式审计+产物存在性+用量聚合 | 4/4a/16/17/24a |
-| `src/resources/` | 11 md | 方法论按状态注入 + preamble 常驻；缺失降级不崩溃 | 10 |
-| `src/router.ts` | 131 | 五出口路由（chat 放行）+followUp 承接；附带 tier/豁免/标题生成；routerModel 小快模型穿插；分类会话精简装配（无工具/低推理）+ waive/tier 混合判定 + 问答优先偏置（buildRouterPrompt 导出供测试钉住） | 20/21/24/26 |
+| `src/resources/` | 12 md | 方法论按状态注入 + preamble 常驻；缺失降级不崩溃 | 10 |
+| `src/router.ts` | 131 | 六出口路由（chat 放行、ops 运维直通：动词∧对象∧非问句形）+followUp 承接；附带 tier/豁免/标题生成；routerModel 小快模型穿插；分类会话精简装配（无工具/低推理）+ waive/tier 混合判定 + 问答优先偏置（buildRouterPrompt 导出供测试钉住） | 20/21/24/26 |
 | `src/config.ts` | 79 | `PI_CODING_AGENT_DIR=~/.genpi` + 三级配置合并（含 worktreeSetup/models.router）+ 凭证检测 | 9 |
 | `src/engine/bootstrap.ts` | 69 | 组合根：把 runner/ledger/resources/git/config 装配成 engine | — |
 | `src/tui/app.ts` | 546 | pi InteractiveMode 编排扩展：input 接管分流（同步返回不吊主循环）/进度桥/footer/session_start 幂等 | 15/18 |
@@ -114,7 +115,7 @@
 ```bash
 # 源码开发
 npm install && npm run build && npm link
-npm test                     # 275 用例（引擎/路由/风险分级/证据强制/TUI 纯函数/E2E/扩展/ACP），全 mock 无需凭证（⑮ 为真实 SDK 事件形状钉子，无模型）
+npm test                     # 283 用例（引擎/路由（含 ops）/风险分级/证据强制/TUI 纯函数/E2E/扩展/ACP），全 mock 无需凭证（⑮ 为真实 SDK 事件形状钉子，无模型）
 npm run check:resources      # 方法论无项目耦合残留
 
 # 体验（无模型凭证也能看交互）
@@ -175,7 +176,7 @@ while (rec.status === "active") {
 
 门禁在 paths.ts 是数据：`{ artifact, approveTo, requestChangesTo }`。decide 三分支：
 
-- **approve**：GATE_MR 特殊——先 `pushAndMr()`（成功建 MR 或降级 push+compare URL，**都不算 run 失败**，契约 14），再进 approveTo；
+- **approve**：GATE_MR 特殊——先 `pushAndMr()`（成功建 MR 或降级 push+compare URL，**都不算 run 失败**，契约 14）；mode=mr（gh 真建成 PR）时接着 `mergeAndClean()`——`gh pr merge --rebase --match-head-commit <head>` → 确认 state=MERGED → 清 worktree/本地分支/远端分支，结果以 run_notice / run_warning 上屏（含 PR URL），失败零删除、不判 run 失败（契约 31）；再进 approveTo；
 - **request_changes**：跳回 `requestChangesTo` 携人工 note 重跑，**不扣 budget**（人工反馈≠失败）；
 - **reject**：status=rejected，产物保留，run_done("人工终止")。
 
@@ -240,19 +241,19 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 6. **用户回 `a`**：`decide(approve)` → currentState=PLAN → tasks.md 生成；
 7. **IMPLEMENT**：逐任务循环——每任务一个 step（工作目录=worktree，角色=implementer，注入 implement.md+git-workflow.md），完成即勾选；用户中途输入 = steering 排队下一任务边界注入；
 8. **VERIFY**：跑 pinned 固定验收命令与项目验证命令，`tool_execution_*` 真实记录与自报 exitCode 交叉校验（恒真式构造拒绝）；失败扣 budget 转 DEBUG 诊断→修复→再验证（3 次累计耗尽转 stopped）；
-9. **GATE_MR**：mrPreview（diff 摘要+提交完整性警告）→ 用户 `a` → pushAndMr（gh 建 MR——描述由 mr-body.md 富化：需求原话/路径/分级/产物指路；或降级 push+compare URL）→ ARCHIVE → DONE，footer 归位，聊天流 run_done。
+9. **GATE_MR**：mrPreview（diff 摘要+提交完整性警告）→ 用户 `a` → pushAndMr（gh 建 MR——描述由 mr-body.md 富化：需求原话/路径/分级/产物指路；或降级 push+compare URL）→ mergeAndClean 自动合并清理（契约 31，仅 PR 建成时）→ ARCHIVE → DONE，footer 归位，聊天流 run_done。
 
 中断视角：任意时刻 `escape` → runner.abort → StepResult.aborted → 不扣预算转 stopped；重开 genpi 只提示一行，回"继续"→ resume 从台账续跑。
 
 ---
 
-## 7. 测试地图（275 用例，全部无需真模型；另 smoke:e2e 真模型全循环冒烟、smoke:acp ACP 子进程冒烟（无凭证）——发布前必跑）
+## 7. 测试地图（283 用例，全部无需真模型；另 smoke:e2e 真模型全循环冒烟、smoke:acp ACP 子进程冒烟（无凭证）——发布前必跑）
 
 | 测试文件 | 覆盖 | 怎么 mock |
 | --- | --- | --- |
-| `engine.test.ts`（37） | ★drive 循环全语义：四路径转移/GATE 死等/budget 连续语义（交错重置）/request_changes 不扣/steering/resume（含承接重建与补建 worktree；终态不白建）/中断/Q&A 期间 stop/escape 逐问终止/**依赖引导可中断+needsSetup 重试（单写者防并发写台账）**/搁置不毒死新 run/T0 短链/T2 注入/prd 循环/CLARIFY 豁免/标题落账/pinned 接线/worktreeSetup/用量落账/**run_done 用量总账**/worktree 失败置 stopped/active.lock 原子单活跃/mr-body 富化 | StepRunner 全 mock（makeWorld） |
+| `engine.test.ts`（37） | ★drive 循环全语义：四路径转移/GATE 死等/budget 连续语义（交错重置）/request_changes 不扣/steering/resume（含承接重建与补建 worktree；终态不白建）/中断/Q&A 期间 stop/escape 逐问终止/**依赖引导可中断+needsSetup 重试（单写者防并发写台账）**/搁置不毒死新 run/T0 短链/T2 注入/prd 循环/CLARIFY 豁免/标题落账/pinned 接线/worktreeSetup/用量落账/**run_done 用量总账**/worktree 失败置 stopped/active.lock 原子单活跃/mr-body 富化/ops 路径（不建 worktree、零门禁、豁免落史、承接提示）/批准即合并编排（merged·merge_failed 落史、run_notice·run_warning） | StepRunner 全 mock（makeWorld） |
 | `step-runner.test.ts`（20） | SDK seam：注入装载/证据交叉校验（伪造 exitCode→fail）/恒真式+平凡命令审计拒绝与放行清单（含 pipefail 管道）/pinned 三情形/产物非空/用量聚合/**真实 SDK 事件形状钉子⑮（嵌套 bash 照发 tool_execution_*，exitCode 在 structuredContent.exit_code）**/services 缓存⑯/缺字段诊断⑰ | `setSessionFactoryForTest` |
-| `worktree.test.ts`（15） | 真实 git 仓：worktree 隔离/挂回既有分支/复用补 baseSha/mrPreview/提交完整性警告/planCleanup+executeCleanup（干跑与执行，未推送分支防丢保留；已删分支仅清 worktree）/pushAndMr body-file/平台匹配才走 gh/AbortSignal 杀长命令 | 玩具 git 仓/fake exec |
+| `worktree.test.ts`（15） | 真实 git 仓：worktree 隔离/挂回既有分支/复用补 baseSha/mrPreview/提交完整性警告/planCleanup+executeCleanup（干跑与执行，未推送分支防丢保留；已删分支仅清 worktree）/pushAndMr body-file/平台匹配才走 gh/AbortSignal 杀长命令/mergeAndClean 命令序与零删除不变量（无 gh 真实仓） | 玩具 git 仓/fake exec |
 | `ledger.test.ts`（3） | 台账原子写：tmp+rename 无残留、后写为准；active.lock 原子占位（独占/接管/验主幂等）；conversation 裁剪（bounded 增长） | 临时目录 |
 | `e2e-headless.test.ts`（3） | 垂直切片：feature 全循环四件产物/push 降级/单活跃 | fake runner+玩具仓 |
 | `tui.test.ts` + `screens.test.ts`（22） | 纯函数：routeUserInput 分流（含 routing-queue 入队）/parseGateCommand/isEscapeInput（legacy+Kitty 协议）/escapeAction（run 相位全程可中断）/渲染（含用量展示） | 无 mock（纯函数） |
@@ -300,6 +301,8 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 26 | 路由偏置（v2.3）：问答存疑选 chat（只读直答，答不了自动升级）；系统性调研/选型/仓外答案需联网/明确交付动词进工作路径；分类会话精简装配（无工具/低推理）；waive/tier 与启发式合并（OR / 只升不降） | router.ts buildRouterPrompt / routeRequest；router.test ㉓ + router.live 门 |
 | 28 | 输入拦截门（v2.5）：genpi 只接管 `source:"interactive"` 的用户手打输入；程序化投递（`sendUserMessage`，source:"extension"/"rpc"）一律放行给 pi 原生 agent 轮。pi 1.7.0 对所有来源派发 input 事件——若照拦，chat 直答自反馈死循环（路由模型每轮真调、消息永不被回答、回显堆叠满屏，实测 36 轮/分钟）。附带进程安全层：bin 兜底 uncaught/unhandled 落盘 `~/.genpi/logs/crash-*.log`、终端模式恢复（崩溃后满屏乱码根因）、后代进程递归清理（LSP 链 ~900MB 孤儿堆积） | app.ts shouldInterceptInput + bin/genpi.mjs + src/safety.ts；tui.test ⑰⑱ + bin-safety.test ①-⑩ |
 | 29 | ACP 接入（v2.6）：stdio NDJSON 承载 ACP v1；只通告 loadSession；首帧延迟 ≥50ms；回合挂到停点；cancel=ESC；/genpi-stop、/genpi-log 同义；stdout 仅协议帧；连接关闭停 run（≤2s） | src/acp/* + cli acp 分支；acp-agent/acp-e2e/smoke:acp |
+| 30 | ops 运维直通（v2.7）：合并 PR/分支、清理分支/worktree 类请求路由到 `ops`——不建 worktree/分支/PR、无门禁、工作目录=主仓；EXECUTE 态先只读核对再执行，删分支/worktree 前 ❓ 确认（需求已逐项指明对象可跳过）；修复/调研类关键词优先，问句形不进 ops；前缀 `5` 强制；无 git 降级 research | paths.ts ops + router OPS_* + loop-engine EXECUTE 指令 + resources/ops.md；router ㉔ + engine ㊻ + resources ⑤ |
+| 31 | 批准即合并（v2.7）：GATE_MR 批准且 genpi 自建 PR（mode=mr）→ `gh pr merge --rebase --match-head-commit <head>` → 确认 state=MERGED → 清 worktree/本地分支/远端分支；任何删除 MUST 在 MERGED 确认之后，合并失败零删除、不判 run 失败（merge_failed 落史 + run_warning 给 PR URL）；结果上屏（run_notice/run_warning）；门禁预览批准前告知后果 | worktree.mergeAndClean + engine decide + mrPreview 首行；worktree ⑫⑬ + engine ㊼ + acp-mapper ⑨ |
 
 ---
 
@@ -323,6 +326,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | v2.4（契约 27） | 产物节机器校验 | design/conclusion/prd 必需节缺任一不放行（正向白名单匹配，子串/围栏内不算） |
 | v2.5（自审 2026-12） | 乱码根因修复 | chat 路由自反馈死循环（契约 28：input 拦截门只认手打——T37 的「程序化发送不触发 input 事件」假设在 SDK 1.7.0 不成立）；进程安全层：崩溃日志落盘 ~/.genpi/logs、终端模式恢复、后代进程递归清理（LSP 链孤儿堆积） |
 | v2.6（契约 29） | ACP 接入 Zed | 同一引擎之上的 ACP v1 agent（`genpi acp`，stdio NDJSON）；引擎仅加事件变体（工具开始/结束），TUI 零改动 |
+| v2.7（契约 30/31） | 运维直通 + 批准即合并 | ops 路径：合并/清理类请求主仓直接执行，不再白建 worktree/分支/PR（前缀 `5`）；GATE_MR 批准即 rebase 合并 → 确认 MERGED → 清 worktree/本地/远端分支，失败零删除不判 run 失败，「合并并清理」这句话消失 |
 
 > 演进主线：**强制力不断从"提示词/界面"下沉到"引擎代码"**，同时交互不断向"pi 原生习惯"收敛。
 
@@ -355,6 +359,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 改门禁命令键位 | tui/app.ts `parseGateCommand`（纯函数+测试同步） |
 | 升级 pi SDK | package.json 版本号（纪律：升级独立成任务，不混功能分支；改完必 `npm run build`——dist 过期守卫会提醒） |
 | 清理终态 worktree/分支 | `genpi clean`（干跑）→ `genpi clean --force`（执行；台账保留） |
+| 合并 PR / 清理已合并分支 | 直接说「合并 PR #N」「清理已合并分支」（ops 路径，主仓直接执行，前缀 `5 ` 强制）；代码改动 run 的 PR 在 GATE_MR 批准时自动合并清理 |
 
 ## 12. 未读先知（backlog）
 
