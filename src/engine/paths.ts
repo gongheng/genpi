@@ -1,4 +1,4 @@
-// 四路径状态转移表（纯数据）——契约 3/5/20/22 的数据基础
+// 五路径状态转移表（纯数据）——契约 3/5/20/22/30 的数据基础
 import type { PathId, StateId, Tier } from "../types";
 
 export interface GateDef {
@@ -57,6 +57,14 @@ export const PATHS: Record<PathId, PathDef> = {
       // 契约 22：一道人工批准（approve→DONE / request_changes→PRD 携注）；只读无 worktree 无 MR
       GATE_PRD: { artifact: "prd.md", approveTo: "DONE", requestChangesTo: "PRD" },
     },
+  },
+  ops: {
+    id: "ops",
+    needsWorktree: false,
+    // 契约 30：运维直通（合并 PR/分支、清理分支/worktree）——主仓直接执行，不建 worktree/分支/PR，无门禁；
+    // 工作态命名 EXECUTE（footer「ops · EXECUTE」，避免「ops · OPS」同义反复）
+    states: ["INIT", "CLARIFY", "EXECUTE", "DONE"],
+    gates: {},
   },
 };
 

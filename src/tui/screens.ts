@@ -49,7 +49,7 @@ export function fmtRoute(
   const bits = [` ${how} · ${reason} `];
   if (extra?.followUp) bits.push("承接上一轮（契约 24） ");
   if (extra?.tier && extra.tier !== "t1") bits.push(`风险分级 ${extra.tier.toUpperCase()}（短链/强化注入，契约 20） `);
-  if (extra?.waive && path === "feature" && extra.tier !== "t0") bits.push("需求证据完整，豁免澄清（契约 21） "); // 仅真有 CLARIFY 可豁免的链路展示（T23：t0 短链/research/prd 无 CLARIFY，不显示无效豁免）
+  if (extra?.waive && (path === "feature" || path === "ops") && extra.tier !== "t0") bits.push("需求证据完整，豁免澄清（契约 21） "); // 仅真有 CLARIFY 可豁免的链路展示（T23：t0 短链/research/prd 无 CLARIFY，不显示无效豁免；ops 链有 CLARIFY，契约 30）
   return `${DIM("路线")} ${BOLD(path)}${extra?.title ? DIM(`「${extra.title}」`) : ""} ${DIM(`（${bits.join(" · ").trim()}）`)}`;
 }
 

@@ -19,6 +19,10 @@ export interface RouteResult {
 const RESEARCH_KW = /调研|调查|研究|对比|选型|可行性|分析一下|方案比较|research|compare|evaluate|survey/i;
 const BUGFIX_KW = /修复|修一下|改好|bug|报错|错误|崩溃|异常|不工作|不刷新|失败|挂了|fix|broken|crash|error/i;
 const PRD_KW = /prd|需求文档|产品需求文档|写份?需求/i;
+const OPS_VERB = /合并|合入|merge|清理|清掉|清除|删除|删掉|clean|remove|delete/i; // 契约 30：运维直通——动词 ∧ 对象 ∧ 非问句形
+const OPS_OBJ = /分支|branch|worktree|工作树|\bPR\b|#\d+/i;
+/** ops 专用问句形（比 isQuestionShaped 更严：不带交付动词豁免——ops 动作是破坏性 git 操作，问句宁漏判不误判） */
+const OPS_QUESTION = /[?？]$|^(什么|怎么|为什么|为何|如何|哪个|哪些|谁|啥|几|多少|是不是|有没有|能不能|可不可以|请问)/;
 const T0_KW = /补(一|两)?个?(测试|用例)|改.{0,4}(文案|错别字|注释)|(文案|错别字)有?(错|要改)|typo|小改一?点?/i;
 const T2_KW = /认证|鉴权|加密|数据迁移|公共契约|安全审查|影响\s*(3|三)\s*个?(以上)?模块/i;
 const WAIVE_KW = /验收标准|验收命令|复现步骤|复现命令|acceptance\s*criteria|无需澄清|不用问/i;
@@ -38,7 +42,7 @@ export function polishTitle(request: string): string {
   return sp > 6 ? t.slice(0, sp) : t;
 }
 
-/** 启发式路由：chat（整句问候/闲聊）→ research 优先 → prd → bugfix → 默认 feature；tier 存疑就高；标题本地修饰兑底。 */
+/** 启发式路由：chat（整句问候/闲聊）→ research 优先 → prd → bugfix → ops → 默认 feature；tier 存疑就高；标题本地修饰兑底。 */
 export function heuristicRoute(request: string): RouteResult {
   const tier: Tier = T2_KW.test(request) ? "t2" : T0_KW.test(request) ? "t0" : "t1";
   const waive = WAIVE_KW.test(request);
@@ -47,15 +51,19 @@ export function heuristicRoute(request: string): RouteResult {
   if (RESEARCH_KW.test(request)) return { path: "research", tier, waive, title, reason: "命中调研类关键词", by: "heuristic" };
   if (PRD_KW.test(request)) return { path: "prd", tier, waive, title, reason: "命中 PRD 类关键词", by: "heuristic" };
   if (BUGFIX_KW.test(request)) return { path: "bugfix", tier, waive, title, reason: "命中修复类关键词", by: "heuristic" };
+  // 契约 30：修复/调研类优先于 ops（「修复合并分支后的报错」仍 bugfix）；问句形不进 ops
+  if (OPS_VERB.test(request) && OPS_OBJ.test(request) && !OPS_QUESTION.test(request.trim())) {
+    return { path: "ops", tier, waive, title, reason: "命中运维类关键词（合并/清理分支·worktree·PR）", by: "heuristic" };
+  }
   return { path: "feature", tier, waive, title, reason: "默认：新功能/改动", by: "heuristic" };
 }
 
-/** 前缀强制：'0 xxx'→chat（确定性直答出口，T27）'1 xxx'→feature '2 xxx'→bugfix '3 xxx'→research '4 xxx'→prd。 */
+/** 前缀强制：'0 xxx'→chat（确定性直答出口，T27）'1 xxx'→feature '2 xxx'→bugfix '3 xxx'→research '4 xxx'→prd '5 xxx'→ops（契约 30）。 */
 export function parsePrefix(request: string): { path?: PathId | "chat"; text: string } {
-  const m = /^([0-4])\s+(.+)$/s.exec(request.trim());
+  const m = /^([0-5])\s+(.+)$/s.exec(request.trim());
   if (!m) return { text: request };
-  if (m[1] === "0") return { path: "chat", text: m[2].trim() }; // 0=直答：前缀优先于一切判定（与 1-4 同心智）
-  const path = (["feature", "bugfix", "research", "prd"] as const)[Number(m[1]) - 1];
+  if (m[1] === "0") return { path: "chat", text: m[2].trim() }; // 0=直答：前缀优先于一切判定（与 1-5 同心智）
+  const path = (["feature", "bugfix", "research", "prd", "ops"] as const)[Number(m[1]) - 1];
   return { path, text: m[2].trim() };
 }
 
@@ -99,9 +107,10 @@ export function maxTier(a: Tier, b: Tier): Tier {
 export function buildRouterPrompt(request: string, lastRunRequest?: string): string {
   const hasLastRun = lastRunRequest !== undefined;
   return [
-    "把下面的用户请求分类为五选一，只依据请求文本判断：",
+    "把下面的用户请求分类为六选一，只依据请求文本判断：",
     "chat=问候/致谢/闲聊；或只读问答——解释代码、说明原因、概念/用法/安装等，只需直接回答，不改代码、不产出文档（回答前需要读几个文件也算 chat）。",
     "feature=做新功能或改动代码；bugfix=要你修复问题/报错/异常（是要你修，不是问为什么）。",
+    "ops=运维直通：合并 PR/分支、清理或删除分支/worktree 这类 git 运维动作（不改代码、不产出文档，在主仓直接执行）；边界：「把两个函数合并」「删掉一个字段」是改代码（feature），「为什么合并要建分支」是问答（chat）。",
     "research=需要系统性调研并产出结论文档（方案建议/选型/可行性），或答案在仓库之外需联网查证（价格/市售/最新版本/他人项目）；prd=只产出需求文档。",
     "判定原则：问答拿不准 chat 还是 research 时选 chat——只读会话答不了会自动提示升级为工作循环，代价很低；但带明确交付动词（加/改/修/实现/重构/写份）且无调研词（调研/对比/选型/方案）的请求必须进 feature/bugfix。",
     "同时判断（仅 feature 需要，其余路径 tier 照填 t1）：",
@@ -116,8 +125,8 @@ export function buildRouterPrompt(request: string, lastRunRequest?: string): str
       : []),
     `请求：${request}`,
     hasLastRun
-      ? "只输出如下六行，不要其他内容：\npath: feature|bugfix|research|prd|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nfollowup: yes|no\nreason: 不超过15字的理由"
-      : "只输出如下五行，不要其他内容：\npath: feature|bugfix|research|prd|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nreason: 不超过15字的理由",
+      ? "只输出如下六行，不要其他内容：\npath: feature|bugfix|research|prd|ops|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nfollowup: yes|no\nreason: 不超过15字的理由"
+      : "只输出如下五行，不要其他内容：\npath: feature|bugfix|research|prd|ops|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nreason: 不超过15字的理由",
   ].join("\n");
 }
 
@@ -138,7 +147,7 @@ export async function classifyWithModel(
   try {
     await session.prompt(buildRouterPrompt(request, ctx?.lastRun?.request));
     const text = session.getLastAssistantText() ?? "";
-    const path = /path:\s*(feature|bugfix|research|prd|chat)/i.exec(text)?.[1]?.toLowerCase() as RouteResult["path"] | undefined;
+    const path = /path:\s*(feature|bugfix|research|prd|ops|chat)/i.exec(text)?.[1]?.toLowerCase() as RouteResult["path"] | undefined;
     const tierRaw = /tier:\s*(t[012])/i.exec(text)?.[1]?.toLowerCase();
     const tier: Tier = tierRaw === "t0" || tierRaw === "t2" ? tierRaw : "t1"; // 不可解析→保守 t1
     const waive = /waive:\s*yes/i.test(text);
@@ -152,7 +161,7 @@ export async function classifyWithModel(
   }
 }
 
-/** 路由入口：前缀强制 > 模型判断 > 启发式兜底；无 git 目录强制降级 research（代码路径需 worktree）。 */
+/** 路由入口：前缀强制 > 模型判断 > 启发式兜底；无 git 目录强制降级 research（代码路径需 worktree，ops 需 git 仓库）。 */
 export async function routeRequest(
   request: string,
   classify: (req: string, ctx?: { lastRun?: { runId: string; request: string } }, opts?: { model?: string }) => Promise<RouteResult> = classifyWithModel,
@@ -173,7 +182,7 @@ export async function routeRequest(
     if (opts.lastRun && FOLLOWUP_KW.test(text)) r = { ...r, followUp: true }; // 兜底：有上轮 + 指代词命中才承接
   }
   if (opts.allowCodePaths === false && r.path !== "research" && r.path !== "prd" && r.path !== "chat") {
-    return { path: "research", tier: "t1", waive: false, title: r.title, reason: "当前目录无 git，仅调研/PRD 路径可用（feature/bugfix 需隔离分支）", by: "heuristic", text };
+    return { path: "research", tier: "t1", waive: false, title: r.title, reason: "当前目录无 git，仅调研/PRD 路径可用（feature/bugfix 需隔离分支，ops 需 git 仓库）", by: "heuristic", text };
   }
   return { ...r, title: r.title || polishTitle(text), text }; // 分类器丢 title→本地修饰兑底（不信任空标题）
 }

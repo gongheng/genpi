@@ -207,4 +207,39 @@ describe("router", () => {
     expect(q).toContain("followup: yes");
     expect(q).toContain("上一轮已完成的需求（可能被承接）：调研登录方案");
   });
+  it("㉔ ops 路由（契约 30）：启发式 动词∧对象∧非问句形 → ops，修复/调研类优先；问句形不进 ops；前缀 5 强制并剥离（不经模型）；无 git 降级 research 且理由含 ops；模型返回 ops 透传；提示词含 ops 定义与边界、path 行含 ops、五行/六行不变", async () => {
+    for (const t of ["这个多余分支若是已经 Merge 过来，就清理", "合并 PR #2", "清理已合并冗余分支", "删掉那个不用的 worktree", "clean up merged branch"]) {
+      expect(heuristicRoute(t).path, t).toBe("ops");
+    }
+    expect(heuristicRoute("修复合并分支后的报错").path).toBe("bugfix"); // 修复类优先于 ops
+    expect(heuristicRoute("调研分支清理策略").path).toBe("research"); // 调研类优先于 ops
+    expect(heuristicRoute("把这两个函数合并").path).toBe("feature"); // 无 ops 对象：改代码不是 ops
+    expect(heuristicRoute("删掉 main 里的调试代码").path).toBe("feature");
+    expect(heuristicRoute("为什么合并动作都要创建一个分支？").path).not.toBe("ops"); // 问句形不进 ops（宁漏判不误判）
+    expect(heuristicRoute("合并一下分支好不好？").path).not.toBe("ops");
+    expect(heuristicRoute("清理已合并分支").reason).toContain("运维");
+    // 前缀 5：强制 ops、剥离前缀、优先于模型
+    expect(parsePrefix("5 清理已合并分支")).toEqual({ path: "ops", text: "清理已合并分支" });
+    const p = await routeRequest("5 清理已合并分支", async () => ({ path: "feature", tier: "t1" as const, waive: false, title: "x", reason: "模型说", by: "model" as const }));
+    expect(p).toMatchObject({ path: "ops", by: "prefix", text: "清理已合并分支" });
+    expect(p.title).toBe("清理已合并分支");
+    // 无 git：ops 不在豁免名单，降级 research 且理由含 ops
+    const nogit = await routeRequest("清理已合并分支", async () => ({ path: "ops", tier: "t1" as const, waive: false, title: "t", reason: "r", by: "model" as const }), { allowCodePaths: false });
+    expect(nogit.path).toBe("research");
+    expect(nogit.by).toBe("heuristic");
+    expect(nogit.reason).toContain("无 git");
+    expect(nogit.reason).toContain("ops 需 git 仓库");
+    // 模型分支：ops 透传（title/waive/tier 照旧）
+    const m = await routeRequest("把 PR #3 合进去", async () => ({ path: "ops", tier: "t1" as const, waive: true, title: "合并 PR #3", reason: "运维动作", by: "model" as const }));
+    expect(m).toMatchObject({ path: "ops", by: "model", title: "合并 PR #3", waive: true });
+    // 提示词契约：六选一 + ops 定义与边界；输出行含 ops；五行/六行不受影响
+    const pr = buildRouterPrompt("合并 PR #2");
+    expect(pr).toContain("六选一");
+    expect(pr).toContain("ops=运维直通");
+    expect(pr).toContain("把两个函数合并");
+    expect(pr).toContain("path: feature|bugfix|research|prd|ops|chat");
+    expect(pr).toContain("五行");
+    expect(pr).not.toContain("followup");
+    expect(buildRouterPrompt("接着上面做", "调研登录方案")).toContain("六行");
+  });
 });

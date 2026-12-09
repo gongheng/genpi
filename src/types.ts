@@ -1,5 +1,5 @@
 // genpi 跨模块类型（单一类型源）——T1 子集，后续任务只增不改
-export type PathId = "feature" | "bugfix" | "research" | "prd";
+export type PathId = "feature" | "bugfix" | "research" | "prd" | "ops";
 
 /** 风险分级（契约 20，仅 feature 生效）：t0 微改动短链 / t1 常规全链 / t2 高风险同 t1 链指令强化 */
 export type Tier = "t0" | "t1" | "t2";
@@ -13,7 +13,7 @@ export interface GateScreenState {
 // ---- 引擎子集（T3）----
 export type StateId =
   | "INIT" | "CLARIFY" | "DESIGN" | "GATE_DESIGN" | "PLAN" | "IMPLEMENT" | "VERIFY"
-  | "GATE_MR" | "ARCHIVE" | "DONE"
+  | "GATE_MR" | "ARCHIVE" | "DONE" | "EXECUTE"
   | "REPRODUCE" | "ROOT_CAUSE" | "FIX" | "REVIEW"
   | "RESEARCH" | "PRD" | "GATE_PRD" | "DEBUG" | "STOP";
 export type RunId = string;

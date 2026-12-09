@@ -1132,4 +1132,36 @@ describe("IMPLEMENT 逐任务循环", () => {
     // 文件不存在：不判（产物非空校验归 step-runner）——纯函数直证
     expect(missingSections("conclusion.md", "# x\n**结论**：A")).toEqual(["结论", "依据", "引用清单"]);
   });
+
+  it("㊻ ops 路径（契约 30）：不建 worktree/分支/PR、零门禁；INIT→CLARIFY→EXECUTE→DONE；工作目录=主仓；指令含「核对」与 ❓ 确认；豁免直入 EXECUTE 落史；承接轮注入前轮操作对象提示", async () => {
+    const w = makeWorld(() => ({ result: ok() }));
+    let ensureCount = 0;
+    const re = w.deps.git.ensureWorktree.bind(w.deps.git);
+    w.deps.git = { ...w.deps.git, ensureWorktree: async (root, id, p, d) => (ensureCount++, re(root, id, p, d)) };
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("ops", "清理已合并分支", undefined, { tier: "t1" });
+    expect(ensureCount).toBe(0);
+    const entered = w.events.filter((e) => e.type === "state_entered").map((e) => (e as { state: string }).state);
+    expect(entered).toEqual(["INIT", "CLARIFY", "EXECUTE", "DONE"]);
+    expect(w.events.some((e) => e.type === "gate_opened")).toBe(false);
+    const exec = w.runner.calls.find((c) => c.state === "EXECUTE");
+    expect(exec?.workingDir).toBe(w.projectRoot); // 主仓直接执行
+    expect(exec?.instruction).toContain("核对");
+    expect(exec?.instruction).toContain("❓");
+    const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8"));
+    expect(rec.status).toBe("done");
+    expect(rec.worktree).toBeUndefined();
+    expect(w.runner.calls.map((c) => c.state)).toEqual(["CLARIFY", "EXECUTE"]);
+    expect(w.runner.calls.every((c) => c.workingDir === w.projectRoot)).toBe(true); // 全程主仓（CLARIFY 亦不建 worktree）
+    // 豁免（契约 21 同一套判定）直入 EXECUTE、理由落史；承接轮（契约 24）注入前轮操作对象提示
+    const second = await new LoopEngine(w.deps).start("ops", "合并这个 PR", undefined, { tier: "t1", waiveClarify: true, waiveReason: "对象已逐项指明", parentRunId: runId });
+    const calls2 = w.runner.calls.filter((c) => c.instruction.includes("# 需求：合并这个 PR"));
+    expect(calls2.map((c) => c.state)).toEqual(["EXECUTE"]); // 豁免：首步即 EXECUTE
+    expect(calls2[0]?.instruction).toContain("# 状态任务：执行运维操作");
+    expect(calls2[0]?.instruction).toContain("前轮 run.json 的 worktree 即操作对象"); // 承接轮：前轮 worktree 即操作对象
+    const hist2 = readFileSync(join(w.projectRoot, ".genpi", "runs", second, "phase-history.jsonl"), "utf8");
+    expect(hist2).toContain("clarify_waived");
+    expect(hist2).toContain("对象已逐项指明");
+    expect(JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", second, "run.json"), "utf8")).status).toBe("done");
+  });
 });

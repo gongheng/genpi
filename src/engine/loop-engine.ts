@@ -53,6 +53,7 @@ const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
   RESEARCH: "调研并产出 conclusion.md（结论/依据/引用清单，节用 markdown 标题——缺节不放行）",
   DEBUG: "诊断 VERIFY 失败：重跑失败命令，定位根因与最小修复方案，写入运行目录 diagnosis-latest.md（修复态会自动读取）。写完文件后必须继续在回复中给出 yaml 结果块结尾（ok/summary/artifacts/evidence），没有结果块即判失败",
   PRD: "写 prd.md（背景与目标/用户故事/验收标准/非目标/优先级与分期，节用 markdown 标题——缺节不放行），保存到运行目录",
+  EXECUTE: "执行运维操作（ops，契约 30）：先只读核对事实（分支 / 工作树 / PR 状态）→ 列出将变更的引用与不可逆项 → 再执行；删分支 / worktree 类命令执行前 MUST 以单行 ❓ 向用户确认（需求原话或 CLARIFY 勾选已逐项指明对象的可跳过）；结果报告合并 / 删除 / 保留了什么",
 };
 
 const QA_MAX_ROUNDS = 5;
@@ -701,6 +702,7 @@ export class LoopEngine {
     if (parent) {
       if (def?.id === "research") followupHint = "先读前轮 conclusion.md，在其基础上修订/追加（演进），不要从零重写";
       else if (def?.id === "feature" || def?.id === "prd") followupHint = "前轮结论/产物可直接作为本轮输入（如调研结论作为设计输入）";
+      else if (def?.id === "ops") followupHint = "前轮 run.json 的 worktree 即操作对象（分支名 = 分支前缀 + runId，前缀默认 feature/），PR URL 见前轮 phase-history 的 push_mr 行";
     }
     // T38/A1②：VERIFY 固定验收命令（与 #runWorkState 同源解析）——指令面告知模型必须逐条执行
     let verifyPinned = "";
