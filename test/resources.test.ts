@@ -35,4 +35,12 @@ describe("resources", () => {
     expect(text).toContain("验收标准");
     expect(text).toContain("非目标");
   });
+
+  it("⑤ ops 方法论（契约 30）：EXECUTE 注入 ops.md——先核对后动手、-d 纪律、本地先于远端删除", () => {
+    const rp = createResourceProvider();
+    const text = rp.byState("EXECUTE").join("");
+    expect(text).toContain("核对");
+    expect(text).toContain("-d");
+    expect(text).toContain("先于远端分支删除");
+  });
 });

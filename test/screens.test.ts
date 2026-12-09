@@ -50,6 +50,11 @@ describe("chat screens（无选项语义）", () => {
     expect(fmtRoute("research", "深入", "model", { tier: "t1", waive: false, followUp: true })).toContain("承接上一轮"); // 契约 24：承接可见
   });
 
+  it("路线行豁免提示对 ops 同样展示（契约 30：ops 链有 CLARIFY）；未豁免不展示", () => {
+    expect(fmtRoute("ops", "清理分支", "model", { tier: "t1", waive: true })).toContain("豁免澄清");
+    expect(fmtRoute("ops", "清理分支", "model", { tier: "t1", waive: false })).not.toContain("豁免澄清");
+  });
+
   it("门禁块紧凑不刷屏：无产物正文，含 a/c/r/p 命令说明", () => {
     const out = renderGateBlock({ gate: "GATE_DESIGN", artifact: "design.md（23 行）" });
     expect(out).toContain("GATE_DESIGN");
