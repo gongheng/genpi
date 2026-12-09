@@ -161,4 +161,9 @@ describe("ACP mapper（纯映射）", () => {
     expect(mapPiEvent({ type: "tool_execution_end", isError: true }, c)).toEqual([]); // 无 toolCallId 无法配对
     expect(mapPiEvent("not-an-event", c)).toEqual([]);
   });
+
+  it("⑨ run_notice（契约 31）：自动合并/清理结果信息性上屏（ℹ 前缀 agent_message_chunk，含 PR URL），不下停点", () => {
+    const r = mapEngineEvent({ type: "run_notice", runId: "r", note: "PR 已合并（rebase）；worktree 已删 · https://github.com/a/b/pull/7" }, ctx());
+    expect(r).toEqual({ updates: [{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "ℹ PR 已合并（rebase）；worktree 已删 · https://github.com/a/b/pull/7" } }] });
+  });
 });

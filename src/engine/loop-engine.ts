@@ -21,6 +21,8 @@ export interface GitOps {
   setup(worktreeDir: string, command: string, signal?: AbortSignal): Promise<{ code: number; out: string }>;
   mrPreview(worktreeDir: string, baseSha?: string): Promise<string | null>;
   pushAndMr(worktreeDir: string, opts: { mrTarget: string; runId: string; summary: string; bodyFile?: string }): Promise<{ mode: "mr" | "manual"; url: string }>;
+  /** 契约 31：GATE_MR 批准后批准即合并——gh pr merge --rebase → 确认 MERGED → 清 worktree/本地分支/远端分支；合并失败零删除、不判 run 失败 */
+  mergeAndClean(projectRoot: string, worktreeDir: string, o: { runId: string; prUrl: string }): Promise<{ ok: boolean; note: string; prUrl: string }>;
 }
 
 export class GenpiActiveRunError extends Error {
@@ -257,6 +259,17 @@ export class LoopEngine {
         ...(existsSync(bodyFile) ? { bodyFile } : {}),
       });
       await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "GATE_MR", to: "ARCHIVE", event: `push_${r.mode}`, note: r.url });
+      // 契约 31：仅当 genpi 自己在 GitHub 上真建成了 PR（mode=mr）才批准即合并；manual（无 gh/非 GitHub/仅推送）与现状一致
+      if (r.mode === "mr") {
+        const m = await this.deps.git.mergeAndClean(this.deps.projectRoot, rec.worktree ?? this.deps.projectRoot, { runId, prUrl: r.url });
+        await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "GATE_MR", to: "ARCHIVE", event: m.ok ? "merged" : "merge_failed", note: m.note });
+        // 合并失败不判 run 失败（契约 14 精神：代码已交付到 PR）——worktree/分支保留，合并后 genpi clean 可回收
+        this.#emit(
+          m.ok
+            ? { type: "run_notice", runId, note: `${m.note} · ${m.prUrl}` }
+            : { type: "run_warning", runId, note: `自动合并未完成（worktree 与分支保留，合并后可 genpi clean 回收）：${m.note} · PR：${m.prUrl}` },
+        );
+      }
     }
     rec.currentState = gate.approveTo;
     rec.status = "active";

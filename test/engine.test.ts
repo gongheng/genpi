@@ -57,7 +57,12 @@ function makeWorld(handler: FakeRunner["handler"], request = "加定时发布") 
   };
   const resources: ResourceProvider = { byState: (s) => [`方法论:${s}`], preamble: () => "常驻约束" };
   const wtSeen = new Set<string>(); // P0 resume 补建：fake worktree 目录真建出来（existsSync 可判），复用/挂回 created=false
+  const mergeCalls: { projectRoot: string; worktreeDir: string; prUrl: string }[] = []; // 契约 31：mergeAndClean 调用记录（manual 路径应恒为空）
   const git: GitOps = {
+    async mergeAndClean(projectRoot, worktreeDir, o) {
+      mergeCalls.push({ projectRoot, worktreeDir, prUrl: o.prUrl });
+      return { ok: true, note: "PR 已合并（rebase）；worktree 已删；分支已删", prUrl: o.prUrl };
+    },
     async ensureWorktree(root, runId) {
       const path = join(root, ".worktrees", runId);
       const created = !wtSeen.has(runId);
@@ -89,7 +94,7 @@ function makeWorld(handler: FakeRunner["handler"], request = "加定时发布") 
       return "好的";
     },
   };
-  return { projectRoot, request, events, asked, deps, runner: deps.runner as FakeRunner, setupCalls, config };
+  return { projectRoot, request, events, asked, deps, runner: deps.runner as FakeRunner, setupCalls, config, mergeCalls };
 }
 
 describe("LoopEngine", () => {
@@ -1163,5 +1168,56 @@ describe("IMPLEMENT 逐任务循环", () => {
     expect(hist2).toContain("clarify_waived");
     expect(hist2).toContain("对象已逐项指明");
     expect(JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", second, "run.json"), "utf8")).status).toBe("done");
+  });
+
+  it("㊼ 批准即合并（契约 31）：GATE_MR 批准 → pushAndMr 返 mr → mergeAndClean 恰调一次（worktree / prUrl）+ 落史 merged + run_notice 含 PR URL；返 manual → 不调；合并失败 → merge_failed + run_warning 给 PR URL，run 仍 done", async () => {
+    const mk = (mode: "mr" | "manual", mergeOk: boolean) => {
+      const w = makeWorld(() => ({ result: ok() }));
+      w.deps.git = {
+        ...w.deps.git,
+        pushAndMr: async () => ({ mode, url: mode === "mr" ? "https://github.com/a/b/pull/7" : "https://github.com/a/b/compare/x" }),
+        mergeAndClean: async (projectRoot, worktreeDir, o) => {
+          w.mergeCalls.push({ projectRoot, worktreeDir, prUrl: o.prUrl });
+          return mergeOk ? { ok: true, note: "PR 已合并（rebase）；worktree 已删", prUrl: o.prUrl } : { ok: false, note: "合并失败(exit 1)：protected branch", prUrl: o.prUrl };
+        },
+      };
+      return w;
+    };
+    const runDirOf = (w: ReturnType<typeof makeWorld>, id: string) => join(w.projectRoot, ".genpi", "runs", id);
+    // 成功：恰调一次（参数 = run 落账的 worktree / PR URL）→ merged 落史 → run_notice 含 PR URL → done
+    const a = mk("mr", true);
+    const e1 = new LoopEngine(a.deps);
+    const r1 = await e1.start("feature", "加功能");
+    await e1.decide(r1, { kind: "approve" });
+    await e1.decide(r1, { kind: "approve" });
+    const rec1 = JSON.parse(readFileSync(join(runDirOf(a, r1), "run.json"), "utf8"));
+    expect(rec1.status).toBe("done");
+    expect(a.mergeCalls).toEqual([{ projectRoot: a.projectRoot, worktreeDir: rec1.worktree, prUrl: "https://github.com/a/b/pull/7" }]);
+    const hist1 = readFileSync(join(runDirOf(a, r1), "phase-history.jsonl"), "utf8");
+    expect(hist1).toContain('"event":"push_mr"');
+    expect(hist1).toContain('"event":"merged"');
+    expect(a.events.find((e) => e.type === "run_notice")).toMatchObject({ note: expect.stringContaining("https://github.com/a/b/pull/7") });
+    expect(a.events.some((e) => e.type === "run_warning")).toBe(false);
+    expect(a.events.at(-1)).toMatchObject({ type: "run_done" });
+    // manual（无 gh / 非 GitHub 远端 / mrTarget=none）：不调 mergeAndClean，无 notice——现状不变
+    const b = mk("manual", true);
+    const e2 = new LoopEngine(b.deps);
+    const r2 = await e2.start("feature", "加功能");
+    await e2.decide(r2, { kind: "approve" });
+    await e2.decide(r2, { kind: "approve" });
+    expect(b.mergeCalls).toHaveLength(0);
+    expect(b.events.some((e) => e.type === "run_notice" || e.type === "run_warning")).toBe(false);
+    expect(readFileSync(join(runDirOf(b, r2), "phase-history.jsonl"), "utf8")).toContain('"event":"push_manual"');
+    // 合并失败：不判 run 失败——merge_failed 落史 + run_warning 给 PR URL；run 仍 done
+    const c = mk("mr", false);
+    const e3 = new LoopEngine(c.deps);
+    const r3 = await e3.start("feature", "加功能");
+    await e3.decide(r3, { kind: "approve" });
+    await e3.decide(r3, { kind: "approve" });
+    expect(JSON.parse(readFileSync(join(runDirOf(c, r3), "run.json"), "utf8")).status).toBe("done");
+    expect(readFileSync(join(runDirOf(c, r3), "phase-history.jsonl"), "utf8")).toContain('"event":"merge_failed"');
+    expect(c.events.find((e) => e.type === "run_warning")).toMatchObject({ note: expect.stringContaining("https://github.com/a/b/pull/7") });
+    expect(c.events.some((e) => e.type === "run_notice")).toBe(false);
+    expect(c.events.at(-1)).toMatchObject({ type: "run_done" });
   });
 });
