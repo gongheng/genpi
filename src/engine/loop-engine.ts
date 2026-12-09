@@ -21,7 +21,7 @@ export interface GitOps {
   setup(worktreeDir: string, command: string, signal?: AbortSignal): Promise<{ code: number; out: string }>;
   mrPreview(worktreeDir: string, baseSha?: string): Promise<string | null>;
   pushAndMr(worktreeDir: string, opts: { mrTarget: string; runId: string; summary: string; bodyFile?: string }): Promise<{ mode: "mr" | "manual"; url: string }>;
-  /** 契约 31：GATE_MR 批准后批准即合并——gh pr merge --rebase → 确认 MERGED → 清 worktree/本地分支/远端分支；合并失败零删除、不判 run 失败 */
+  /** 契约 31：GATE_MR 批准后批准即合并——gh pr merge --rebase → 确认 MERGED → 清 worktree/本地分支/远端分支 → 主仓 base ff 同步；合并失败零删除、不判 run 失败 */
   mergeAndClean(projectRoot: string, worktreeDir: string, o: { runId: string; prUrl: string }): Promise<{ ok: boolean; note: string; prUrl: string }>;
 }
 
