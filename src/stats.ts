@@ -1,0 +1,161 @@
+// genpi stats（契约 34，只读聚合）：从台账 phase-history 聚合「纪律有值」的实测证据——
+// 首验通过率 / DEBUG 诊断介入 / 门禁驳回率 / budget 烧毁 / 循环时长 / token 用量。
+// 数据源是引擎既有落账（零新写入口）：run.json + phase-history.jsonl；本模块纯计算，IO 归 CLI。
+import type { PhaseHistoryEntry } from "./engine/ledger";
+import type { RunRecord } from "./types";
+
+export interface GateStats {
+  opened: number;
+  approved: number;
+  requestChanges: number;
+  rejected: number;
+  auto: number; // 契约 32：策略自动批准次数
+}
+
+export interface StatsReport {
+  total: number;
+  byStatus: Record<string, number>;
+  byPath: Record<string, { total: number; done: number }>;
+  /** 验证面：VERIFY 所在 run 数 / 首验通过数（零 verify 失败即通过）/ 通过率 / DEBUG 诊断介入次数 */
+  verify: { runs: number; firstPass: number; firstPassRate: number | null; debugLoops: number };
+  gates: Record<string, GateStats>;
+  /** 预算面：step_fail 总次数 / budget 耗尽停 run 数（契约 6 封顶真实生效的证据） */
+  budget: { failSteps: number; budgetStops: number };
+  /** 时长面（仅 done run）：createdTs → 末条 history ts */
+  durationMs: { doneRuns: number; avgMs: number | null };
+  /** token 用量（step_ok 落账的 in/out 字串聚合） */
+  tokens: { input: number; output: number };
+}
+
+/** 用量字串解析（引擎 fmtUsage 逆操作："in 12.3k/out 1.2k tok" / "in 842/out 130 tok"）；无法解析返回 null。 */
+export function parseUsage(u: string | undefined): { input: number; output: number } | null {
+  if (!u) return null;
+  const m = /^in ([\d.]+)(k)?\/out ([\d.]+)(k)? tok$/.exec(u.trim());
+  if (!m) return null;
+  return {
+    input: Number(m[1]) * (m[2] ? 1000 : 1),
+    output: Number(m[3]) * (m[4] ? 1000 : 1),
+  };
+}
+
+const GATE_ORDER = ["GATE_DESIGN", "GATE_MR", "GATE_PRD"];
+
+/** 台账聚合（纯函数）：histories 按 runId 索引，缺失（历史被清/损坏）按空处理——统计永不因个别 run 损坏而失败。 */
+export function computeStats(runs: RunRecord[], histories: Record<string, PhaseHistoryEntry[]>): StatsReport {
+  const byStatus: Record<string, number> = {};
+  const byPath: Record<string, { total: number; done: number }> = {};
+  const gates: Record<string, GateStats> = {};
+  const gate = (name: string): GateStats => (gates[name] ??= { opened: 0, approved: 0, requestChanges: 0, rejected: 0, auto: 0 });
+  let verifyRuns = 0;
+  let firstPass = 0;
+  let debugLoops = 0;
+  let failSteps = 0;
+  let budgetStops = 0;
+  const doneDurations: number[] = [];
+  let tokensIn = 0;
+  let tokensOut = 0;
+
+  for (const run of runs) {
+    byStatus[run.status] = (byStatus[run.status] ?? 0) + 1;
+    const bp = (byPath[run.path] ??= { total: 0, done: 0 });
+    bp.total += 1;
+    if (run.status === "done") bp.done += 1;
+    const h = histories[run.id] ?? [];
+
+    // 验证面：VERIFY 失败零次且成功≥1 = 首验通过（DEBUG 介入/重试都不算）
+    const verifyFails = h.filter((e) => e.from === "VERIFY" && e.event === "step_fail").length;
+    const verifyOk = h.some((e) => e.from === "VERIFY" && e.event === "step_ok");
+    if (verifyOk || verifyFails > 0) {
+      verifyRuns += 1;
+      if (verifyOk && verifyFails === 0) firstPass += 1;
+    }
+    debugLoops += h.filter((e) => e.event === "verify_fail_debug").length;
+
+    // 门禁面（契约 3/31/32）
+    for (const e of h) {
+      if (e.event === "gate_opened") gate(e.from).opened += 1;
+      else if (e.event === "gate_approve") gate(e.from).approved += 1;
+      else if (e.event === "gate_request_changes") gate(e.from).requestChanges += 1;
+      else if (e.event === "gate_reject") gate(e.from).rejected += 1;
+      else if (e.event === "gate_auto") gate(e.from).auto += 1;
+    }
+
+    // 预算面（契约 6/23）
+    failSteps += h.filter((e) => e.event === "step_fail").length;
+    budgetStops += h.filter((e) => e.event === "stopped" && (e.note ?? "").includes("fail budget")).length;
+
+    // 用量面（T38/D6 落账聚合；task_done 等行无 usage 自然跳过）
+    for (const e of h) {
+      const u = parseUsage(e.usage);
+      if (u) {
+        tokensIn += u.input;
+        tokensOut += u.output;
+      }
+    }
+
+    // 时长面（仅 done：末条历史 ts − 创建 ts；空历史退回创建时刻=0）
+    if (run.status === "done") {
+      const last = h.length > 0 ? Date.parse(h[h.length - 1].ts) : NaN;
+      const start = Date.parse(run.createdTs);
+      if (!Number.isNaN(last) && !Number.isNaN(start) && last >= start) doneDurations.push(last - start);
+    }
+  }
+
+  const avgMs = doneDurations.length > 0 ? Math.round(doneDurations.reduce((a, b) => a + b, 0) / doneDurations.length) : null;
+  const orderedGates: Record<string, GateStats> = {};
+  for (const g of [...GATE_ORDER, ...Object.keys(gates).filter((k) => !GATE_ORDER.includes(k))]) {
+    if (gates[g]) orderedGates[g] = gates[g];
+  }
+  return {
+    total: runs.length,
+    byStatus,
+    byPath,
+    verify: {
+      runs: verifyRuns,
+      firstPass,
+      firstPassRate: verifyRuns > 0 ? firstPass / verifyRuns : null,
+      debugLoops,
+    },
+    gates: orderedGates,
+    budget: { failSteps, budgetStops },
+    durationMs: { doneRuns: doneDurations.length, avgMs },
+    tokens: { input: tokensIn, output: tokensOut },
+  };
+}
+
+function fmtDuration(ms: number): string {
+  const s = Math.round(ms / 1000);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const sec = s % 60;
+  return h > 0 ? `${h}h${String(m).padStart(2, "0")}m${String(sec).padStart(2, "0")}s` : `${m}m${String(sec).padStart(2, "0")}s`;
+}
+
+function fmtTok(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(n);
+}
+
+/** 人读输出（与 --json 同一 report 单源）。 */
+export function formatStats(r: StatsReport): string {
+  if (r.total === 0) return "📊 台账为空（.genpi/runs/ 无 run）——跑完一个 run 再来看统计。";
+  const status = Object.entries(r.byStatus).map(([k, v]) => `${k} ${v}`).join(" · ");
+  const paths = Object.entries(r.byPath).map(([k, v]) => `${k} ${v.total}（done ${v.done}）`).join(" · ");
+  const lines: string[] = [
+    `📊 genpi 台账统计（${r.total} 个 run）`,
+    `状态：${status}`,
+    `路径：${paths}`,
+    `验证：首验通过 ${r.verify.firstPass}/${r.verify.runs}${r.verify.firstPassRate !== null ? `（${Math.round(r.verify.firstPassRate * 100)}%）` : ""} · DEBUG 诊断介入 ${r.verify.debugLoops} 次`,
+  ];
+  const gateLines = Object.entries(r.gates).map(([name, g]) => {
+    const parts = [`开 ${g.opened}`, `批 ${g.approved}`, `打回 ${g.requestChanges}`, `终止 ${g.rejected}`];
+    if (g.auto > 0) parts.push(`自动 ${g.auto}`);
+    return `${name}：${parts.join(" · ")}`;
+  });
+  if (gateLines.length > 0) lines.push(`门禁：\n  ${gateLines.join("\n  ")}`);
+  lines.push(`预算：失败步 ${r.budget.failSteps} 次 · budget 耗尽停 run ${r.budget.budgetStops} 个`);
+  if (r.durationMs.avgMs !== null) lines.push(`时长（done ${r.durationMs.doneRuns} 个，墙钟含跨会话空闲）：平均 ${fmtDuration(r.durationMs.avgMs)}`);
+  if (r.tokens.input > 0 || r.tokens.output > 0) lines.push(`用量：in ${fmtTok(r.tokens.input)}/out ${fmtTok(r.tokens.output)} tok`);
+  return lines.join("\n");
+}

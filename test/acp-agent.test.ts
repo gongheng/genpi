@@ -296,6 +296,21 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
   });
 
+  it("⑮b 门禁 prompt「s」：搁置（run → stopped 可续）——不入 decide（无 gate_approve；未知 kind 曾会落 approve 分支，交互 P0）", async () => {
+    const { project } = makeToyRepo();
+    h = await connectAcp({ home: mkd("home"), classify: t1("加登录页"), bootstrap: scripted(createScriptedRunner()) });
+    await h.initialize();
+    const { sessionId } = await h.newSession(project);
+    const runId = await toFirstGate(sessionId, "加登录页");
+    const r = await h.promptText(sessionId, "s");
+    expect(r.stopReason).toBe("end_turn");
+    expect(runJson(project, runId)).toMatchObject({ status: "stopped", currentState: "GATE_DESIGN" });
+    const hist = historyOf(project, runId);
+    expect(hist).toContain('"event":"stopped"');
+    expect(hist).not.toContain('"event":"gate_approve"'); // 决不落 decide：漏过去就是误合并
+    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("idle");
+  });
+
   it("⑯ prompt「c 补时区」：回 DESIGN 重跑再到 GATE_DESIGN；history 含 gate_request_changes + 意见；budget 不扣", async () => {
     const { project } = makeToyRepo();
     h = await connectAcp({ home: mkd("home"), classify: t1("加登录页"), bootstrap: scripted(createScriptedRunner()) });

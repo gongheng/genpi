@@ -15,6 +15,7 @@ import { markTuiStarted } from "../safety";
 import { bootstrap } from "../engine/bootstrap";
 import { isResumable } from "../engine/ledger";
 import { fmtUsage } from "../engine/loop-engine";
+import { RunQueue, type QueuedRoute } from "../engine/queue";
 import { UPGRADE_TOOL_NAME, chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
 import { applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome } from "./screens";
 
@@ -22,13 +23,14 @@ export const VERSION = pkg.version; // 单源：package.json（消 dual-maintena
 
 // ---------- 门禁命令解析（纯函数，测试面） ----------
 
-export type GateCommand = { kind: "approve" } | { kind: "request_changes"; note: string } | { kind: "reject" } | null;
+export type GateCommand = { kind: "approve" } | { kind: "request_changes"; note: string } | { kind: "reject" } | { kind: "shelve" } | null;
 
-/** 聊天内门禁命令：a/批准/通过 → 批准；c <意见> → 要求修改；r/终止 → 终止。其余返回 null。 */
+/** 聊天内门禁命令：a/批准/通过 → 批准；c <意见> → 要求修改；r/终止 → 终止；s/搁置/稍后/暂停 → 搁置（run 转 stopped 可续，交互 P0 第五动词）。其余返回 null。 */
 export function parseGateCommand(input: string): { command: GateCommand; hint?: string } {
   const text = input.trim();
   if (/^(a|批准|通过|approve|yes|ok)$/i.test(text)) return { command: { kind: "approve" } };
   if (/^(r|终止|停止|reject|stop)$/i.test(text)) return { command: { kind: "reject" } };
+  if (/^(s|shelve|搁置|稍后|暂停)$/i.test(text)) return { command: { kind: "shelve" } };
   const changes = /^(?:c|改|修改)[:：\s]*(.*)$/is.exec(text);
   if (changes) {
     const note = changes[1].trim();
@@ -36,6 +38,13 @@ export function parseGateCommand(input: string): { command: GateCommand; hint?: 
     return { command: { kind: "request_changes", note } };
   }
   return { command: null, hint: gateHint() };
+}
+
+/** 队列命令解析（契约 33，纯函数，测试面）：/genpi-queue 查看；/genpi-queue drop <序号> 移除。其余 null。 */
+export function parseQueueCommand(text: string): { op: "list" } | { op: "drop"; index: number } | null {
+  const m = /^\/genpi-queue(?:\s+(drop)\s+(\d+))?$/i.exec(text.trim());
+  if (!m) return null;
+  return m[1] ? { op: "drop", index: Number(m[2]) } : { op: "list" };
 }
 
 // ---------- 输入分流（纯函数，测试面） ----------
@@ -87,14 +96,24 @@ export function routeUserInput(
   input: string,
   hasPendingResume = false,
   chatSticky = false,
+  allowQueue = true, // 契约 33：队列目标开关——ACP 前端暂不消费队列（回合结算模型复杂），显式传 false 保持 steering/gate-hint 旧行为
 ): {
-  target: "answer" | "gate" | "gate-hint" | "start" | "steer" | "resume" | "routing-queue" | "chat-continue" | "ignore";
+  target: "answer" | "gate" | "gate-hint" | "start" | "steer" | "resume" | "routing-queue" | "chat-continue" | "queue" | "ignore";
   gateCommand?: GateCommand;
   hint?: string;
+  /** resume 附属：「继续 <runId>」指定续跑目标（缺省续最新可续 run）——多搁置 run 的 TUI 可见性（交互 P2） */
+  resumeId?: string;
 } {
   const text = input.trim();
   if (!text) return { target: "ignore" };
   if (phase === "awaiting-answer") return { target: "answer" };
+  // 契约 33：运行/门禁期带路径前缀（1-5）的输入 = 明确的新工作需求 → 入队（run 结束后自动接续）——
+  // 前缀语义优先（同 splitRoutingBuffer「前缀是用户明确意志」原则），不再被当 steering 文本或门禁提示吞掉；
+  // 0 前缀（直答）不在此列：运行期并发投递 pi 会话不安全，维持 steering 现状
+  const prefixPath = parsePrefix(text).path;
+  if (allowQueue && (phase === "run" || phase === "gate") && prefixPath && prefixPath !== "chat") {
+    return { target: "queue" };
+  }
   if (phase === "gate") {
     const { command, hint } = parseGateCommand(text);
     if (!command) return { target: "gate-hint", hint };
@@ -103,9 +122,12 @@ export function routeUserInput(
   // routing 期输入入队（日常手感#1）：等路由那几秒打的字不丢——路由完成后注入
   // （工作路径→steering；chat→followUp 后续消息）
   if (phase === "routing") return { target: "routing-queue" };
-  // v1.7：空闲且有未完循环时，「继续」优先于新需求（新需求走 start 自动搁置）
-  if (phase === "idle" && !currentRunId && hasPendingResume && /^(继续|continue|resume|续跑)$/i.test(text)) {
-    return { target: "resume" };
+  // v1.7：空闲且有未完循环时，「继续」优先于新需求（交互 P2：「继续 <runId>」可指定目标——多搁置 run 不再只见最新）
+  const resumeM = /^(继续|continue|resume|续跑)(?:\s+([\w\u4e00-\u9fa5-]+))?$/i.exec(text);
+  // 显式带 id 的「继续」不要求 hasPendingResume（新会话从 genpi runs 抄 runId 续跑是合法路径；
+  // id 不存在/不可续由 engine.resume 报错上屏）；裸「继续」仍需有挂起循环（否则按新需求路由）
+  if (phase === "idle" && !currentRunId && resumeM && (resumeM[2] || hasPendingResume) && !parsePrefix(text).path) {
+    return { target: "resume", ...(resumeM[2] ? { resumeId: resumeM[2] } : {}) };
   }
   // 交互v2#3：直答会话中的问句形追问直接续答——省重路由延迟、防「存疑就工作」中途劫持多轮问答
   // （v2.3 偏置已反转为「问答存疑选 chat」，但模型判定仍有概率性，粘性仍是零成本的兜底）；
@@ -219,7 +241,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       say(`⚠ 工具集恢复失败，下轮路由可能缺工具：${String(e)}`);
     }
   }
-  /** 上次中断的活跃 run（打开时提示，不自动复活；continue 续跑 / 新需求自动搁置，v1.7） */
+  /** 上次中断的活跃 run（打开时提示，不自动复活；「继续 <runId>」续跑 · 新需求照常开新循环，v1.7+队列 契约 33） */
   let pendingResume: string | null = null;
   /** routing 期输入缓冲（日常手感#1）：等路由那几秒打的字不丢——路由完成后注入 */
   let routingBuffer: string[] = [];
@@ -250,7 +272,9 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   let footerState = "";
   let footerBudget = "";
   function refreshFooter(): void {
-    status(`${currentPath} · ${footerState}${footerBudget ? ` · ${footerBudget}` : ""}`);
+    // 交互 P2 微文案：相位决定打字语义——footer 常驻提示「此刻打字会发生什么」（run=插话/1-5 入队）
+    const hint = phase === "run" ? " · 打字=插话（1-5 入队）" : "";
+    status(`${currentPath} · ${footerState}${footerBudget ? ` · ${footerBudget}` : ""}${hint}`);
   }
   function scheduleWidget(): void {
     if (widgetTimer) return; // 合帧：高频 delta 合并为每 80ms 一次重绘
@@ -306,6 +330,9 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       }),
   });
 
+  // 契约 33：run 队列——活跃 run 期间的新工作需求入队串行接续（持久化，进程重启不丢）
+  const runQueue = new RunQueue(join(opts.projectRoot, ".genpi", "queue.json"));
+
   // 契约 24/A：最近完成轮（followUp 承接目标）；run_done 时从台账捕获（对 started/resumed 均可靠）
   let lastDone: { runId: string; request: string } | null = null;
   const captureLastDone = (runId: string) =>
@@ -348,15 +375,17 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         break;
       case "gate_opened":
         endStreamWidget();
-        handleGate(e.gate, e.artifactPath, e.preview);
+        handleGate(e.gate, e.artifactPath, e.preview, e.consequence); // 交互 P1：后果随门禁块默认可见
         break;
       case "run_done":
         endStreamWidget();
         say(`✔ ${cutBoundary(e.summary, 80)}${e.usage ? `（全程 ${fmtUsage(e.usage)}）` : ""}`); // T34 要点 + 日常手感#4：全程成本总账
         status(undefined);
-        void captureLastDone(e.runId); // 契约 24：记最近完成轮，供下一轮 followUp 承接
         currentRunId = null;
         phase = "idle";
+        // 契约 24/33：先落最近完成轮再接续队列——队列自动接续在毫秒级窗口内开始，若不等 captureLastDone，
+        // startWorkRun 的 followUp 承接（parentRunId）会指到上上轮（原「用户手打新需求」路径有秒级天然间隔，无此竞态）
+        void captureLastDone(e.runId).then(() => void pumpQueue()); // 空队列 no-op；capture 内部自捕获不 reject
         break;
       case "run_stopped":
         endStreamWidget();
@@ -365,6 +394,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         currentRunId = null;
         phase = "idle";
         pendingResume = e.runId; // 中断/耗尽/搁置后回「继续」可续跑（引擎已支持 stopped 恢复，v1.8）
+        void pumpQueue(); // 契约 33：同上（搁置不挡队列接续）
         break;
       case "run_warning":
         say(`⚠ ${e.note}`); // 非致命警告（如 pinned 验收被剔除）：上屏不阻断
@@ -381,13 +411,13 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   let gatePreviewText: () => string = () => "（无预览）";
   let gateTaught = false; // 首门禁带 a/c/r/p 教学，此后 1 行化（T26）
 
-  function handleGate(gate: string, artifactPath: string, preview?: string): void {
+  function handleGate(gate: string, artifactPath: string, preview?: string, consequence?: string): void {
     phase = "gate";
     status(`${currentPath} · ${gate} · 等待审批`);
     gatePreviewText = () => preview ?? artifactPreview(opts.projectRoot, artifactPath);
     const meta = gateMetaNote(opts.projectRoot, artifactPath);
-    // 不倒产物正文（防刷屏）；预览由 p 拉取；首门禁两行含教学，后续一行（T26）
-    say(renderGateBlock({ gate, artifact: `${artifactPath}${meta}` }, !gateTaught));
+    // 不倒产物正文（防刷屏）；预览由 p 拉取；首门禁两行含教学，后续一行（T26）；GATE_MR 后果行默认可见（交互 P1）
+    say(renderGateBlock({ gate, artifact: `${artifactPath}${meta}`, ...(consequence ? { consequence } : {}) }, !gateTaught));
     gateTaught = true;
   }
 
@@ -450,6 +480,113 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     })();
   }
 
+  /** 路由结果 → 工作 run（beginRun 与队列消费共用，契约 33）：路线行上屏 + 后台启动引擎。
+   *  justRouted 仅即时路由为真（JIT 直答提示只该在判定当下给，队列消费时不重复提示）。 */
+  function startWorkRun(request: string, route: QueuedRoute, justRouted: boolean): void {
+    currentPath = route.path;
+    const jitHint =
+      justRouted && (route.path === "research" || route.path === "prd") && isQuestionShaped(request)
+        ? "\n💡 这类问答可用前缀 0 直答（不建 run、不落文档）"
+        : "";
+    say(fmtRoute(route.path, route.reason, route.by, { tier: route.tier, waive: route.waive, title: route.title, followUp: route.followUp }) + jitHint);
+    phase = "run";
+    chatSticky = false; // 交互v2#3：工作路径退出问答粘性
+    // T37：绝不在 input handler 的 await 链上驱动引擎——engine.start 会一路 await 到 ask() 挂起（Q&A）
+    // 或 gate/done，pi 主循环被吊死（后续输入静默落入 pendingUserInputs 被吞——「文字没了」根因）。
+    // 后台驱动 + 异常自报；phase/currentRunId 仍以事件为准（run_done/run_stopped/gate_opened）。
+    void engine
+      .start(route.path, request, (id) => {
+        currentRunId = id;
+        // routing 期缓冲的输入：工作路径→steering 注入（runId 已建，首步指令即携带）；带前缀者重新路由（自审五遍）
+        drainRoutingBuffer({
+          plain: (t) => engine.steer(id, t),
+          prefixed: (t) => void beginRun(t),
+        });
+      }, { tier: route.tier, waiveClarify: route.waive, waiveReason: route.reason, title: route.title, parentRunId: route.followUp && lastDone ? lastDone.runId : undefined, routeBy: route.by, routeReason: route.reason })
+      .catch((e) => {
+        say(`⚠ ${String(e)}`);
+        currentRunId = null;
+        phase = "idle";
+        status(undefined);
+        routingBuffer = []; // 启动失败：缓冲随错丢弃（错误已上屏）
+      });
+  }
+
+  let pumping = false; // 队列消费重入护栏（run_done/run_stopped 事件风暴下不双开）
+  /** 契约 33：run 终态后消费队列——串行接续下一个待办（单活跃锁不变：上一 run 已离开 active/gate 才会到这）。 */
+  async function pumpQueue(): Promise<void> {
+    if (pumping || currentRunId || phase !== "idle") return;
+    let next: Awaited<ReturnType<typeof runQueue.takeNext>>;
+    try {
+      next = await runQueue.takeNext(); // 写盘失败（磁盘满/目录被删）：捕获自报，不留 unhandled rejection（bin 兜底会 crash 退出）
+    } catch (e) {
+      say(`⚠ 队列消费失败（队列文件保留，可重试或 /genpi-queue 查看）：${String(e)}`);
+      return;
+    }
+    if (!next) return;
+    pumping = true;
+    try {
+      say(`▶ 队列接续：「${next.route.title ?? cutBoundary(next.text, 24)}」`);
+      startWorkRun(next.text, next.route, false);
+    } finally {
+      pumping = false;
+    }
+  }
+
+  /** 契约 33：运行/门禁期前缀输入（1-5）入队——不再路由（前缀即路径），run 结束后自动接续。 */
+  async function enqueueQueuedRequest(text: string): Promise<void> {
+    try {
+      const p = parsePrefix(text);
+      const path = p.path && p.path !== "chat" ? p.path : "feature";
+      // 交互 P2：入队项补启发式 tier/title/waive（T2/T0 关键词，存疑就高）——前缀直指路径是用户意志，
+      // 路径不再猜；tier 若留空会按 t1 全链跑（T0 微改动被冤枉全流程）
+      const h = heuristicRoute(p.text);
+      await runQueue.push(p.text, {
+        path,
+        tier: h.tier,
+        waive: h.waive,
+        waiveReason: h.waive ? h.reason : undefined,
+        title: h.title,
+        reason: `运行期入队（前缀直指路径；启发式 tier=${h.tier}）`,
+        by: "prefix",
+      });
+      const n = (await runQueue.list()).length;
+      say(`📥 已入队（第 ${n} 位）：[${path}] 「${cutBoundary(p.text, 24)}」——当前 run 结束后自动开始`);
+      say("   /genpi-queue 查看 · /genpi-queue drop <序号> 移除");
+    } catch (e) {
+      say(`⚠ 入队失败，本次输入已丢失，请稍后重发：${String(e)}`);
+    }
+  }
+
+  /** /genpi-queue [drop <n>]：队列查看/移除（可发现性同 /genpi log——经 input handler 分支）。 */
+  async function handleQueueCommand(cmd: { op: "list" } | { op: "drop"; index: number }): Promise<void> {
+    try {
+      await handleQueueCommandInner(cmd);
+    } catch (e) {
+      say(`⚠ 队列操作失败：${String(e)}`); // 写盘失败等：自报不留 unhandled rejection
+    }
+  }
+
+  async function handleQueueCommandInner(cmd: { op: "list" } | { op: "drop"; index: number }): Promise<void> {
+    if (cmd.op === "list") {
+      const items = await runQueue.list();
+      if (items.length === 0) {
+        say("📥 队列为空（run 进行中的新工作需求会入队：运行/门禁期输入 `1-5 <需求>`）");
+        return;
+      }
+      say(`📥 队列 ${items.length} 个待办（run 结束后按序自动开始）：\n` + items.map((it, i) => `  ${i + 1}. [${it.route.path}] ${it.route.title ?? cutBoundary(it.text, 30)}`).join("\n") + "\n移除：/genpi-queue drop <序号>");
+      return;
+    }
+    const items = await runQueue.list();
+    const it = items[cmd.index - 1];
+    if (!it) {
+      say(`⚠ 序号越界：队列共 ${items.length} 项（/genpi-queue 查看）`);
+      return;
+    }
+    await runQueue.remove(it.id);
+    say(`🗑 已移除「${it.route.title ?? cutBoundary(it.text, 30)}」`);
+  }
+
   // T37：beginRun 只被后台调用（handler 同步返回 handled）——闲聊放行改走 pi.sendUserMessage
   // （程序化发送，不触发 input 事件），路由全程不再吊住 pi 主循环。
   async function beginRun(request: string): Promise<void> {
@@ -493,50 +630,31 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         return;
       }
       if (likelyChat) apiRef?.appendEntry("genpi/user", { text: `› ${request}` }); // 模型判为工作但启发式判闲聊：补回显
+      const workPath: PathId = route.path; // 此处窄化仍生效（chat 已提前 return）；await/函数调用会丢属性窄化，故先行捕获
       // 交互v3 ⑥：工作路径确认后才恢复全集（自审六遍修正——原先在路由前恢复是错的）：
       //  · 工作 run 与模型路由都在各自自建会话里跑，不依赖 TUI 会话工具集；恢复全集唯一的真实需要是「工作路径判定后，
       //    用户下一次普通输入」
       //  · 路由前恢复会打开窗口：直答→追问排队(followUp)→非问句→恢复全集→追问被消费时已是全集，只读护栏被洗白
       if (toolPolicyAtRoute("post-route", route) === "restore") restoreFullTools();
-      // v1.7：新需求优先——自动搁置旧活跃 run（台账保留，入口永不阻塞）；chat 不触发搁置
+      // 契约 33：run 队列——活跃 run 期间的新工作需求不再自动搁置旧 run（其成果与可续跑性不丢），
+      // 入队串行接续；路由已完成的判定的快照随队保存（消费时零路由成本）
       const active = (await ledger.listRuns(opts.projectRoot)).find((r) => r.status === "active" || r.status === "gate");
       if (active) {
-        await engine.stop(active.id, "新需求优先，自动搁置");
-        pendingResume = null;
-      }
-      currentPath = route.path;
-      // 交互v2#2：JIT 触达——问句形被判 research/prd 时事后提示 0 直答（路线行内换行，非选项屏，不违 screens 契约）；
-      // 显式前缀指定（如 4 xxx）是明确意志，不提示
-      const jitHint =
-        !parsePrefix(request).path && (route.path === "research" || route.path === "prd") && isQuestionShaped(request)
-          ? "\n💡 这类问答可用前缀 0 直答（不建 run、不落文档）"
-          : "";
-      say(fmtRoute(route.path, route.reason, route.by, { tier: route.tier, waive: route.waive, title: route.title, followUp: route.followUp }) + jitHint);
-      // runId 创建即注入、提前进入 run 相位：初始 drive（CLARIFY/DESIGN…）期间 escape/steering 即可用；
-      // v1.9：tier/CLARIFY 豁免随路由结果透传引擎（契约 20/21）
-      // T37：绝不在 input handler 的 await 链上驱动引擎——engine.start 会一路 await 到 ask() 挂起（Q&A）
-      // 或 gate/done，pi 主循环 `while: await getUserInput(); await session.prompt()` 被吊死在首条 prompt 上，
-      // 期间 onInputCallback 未注册，后续所有提交落入 pi 的 pendingUserInputs 缓冲被静默吞掉
-      // （实测：Q&A ❓ 后输入的答案无回显、无 hint、引擎收不到——「文字没了」根因）。
-      // 后台驱动 + 异常自报；phase/currentRunId 仍以事件为准（run_done/run_stopped/gate_opened）。
-      phase = "run";
-      chatSticky = false; // 交互v2#3：工作路径退出问答粘性
-      void engine
-        .start(currentPath, route.text, (id) => {
-          currentRunId = id;
-          // routing 期缓冲的输入：工作路径→steering 注入（runId 已建，首步指令即携带）；带前缀者重新路由（自审五遍）
-          drainRoutingBuffer({
-            plain: (t) => engine.steer(id, t),
-            prefixed: (t) => void beginRun(t),
-          });
-        }, { tier: route.tier, waiveClarify: route.waive, waiveReason: route.reason, title: route.title, parentRunId: route.followUp && lastDone ? lastDone.runId : undefined, routeBy: route.by, routeReason: route.reason })
-        .catch((e) => {
-          say(`⚠ ${String(e)}`);
-          currentRunId = null;
-          phase = "idle";
-          status(undefined);
-          routingBuffer = []; // 启动失败：缓冲随错丢弃（错误已上屏）
+        await runQueue.push(route.text, { path: workPath, tier: route.tier, waive: route.waive, waiveReason: route.reason, title: route.title, reason: route.reason, by: route.by, followUp: route.followUp });
+        const n = (await runQueue.list()).length;
+        say(`📥 已入队（第 ${n} 位）：「${route.title ?? cutBoundary(route.text, 24)}」——run ${active.id} 结束后自动开始`);
+        say("   /genpi-queue 查看 · /genpi-queue drop <序号> 移除");
+        status(undefined);
+        phase = "idle";
+        // routing 期缓冲：plain → chat 后续消息（followUp 补发）；带前缀 → 重新路由（同样入队，不丢字）
+        drainRoutingBuffer({
+          plain: (t) => void Promise.resolve(apiRef?.sendUserMessage(t, { deliverAs: "followUp" })).catch((e) => say(`⚠ ${String(e)}`)),
+          prefixed: (t) => void beginRun(t),
         });
+        return;
+      }
+      // 交互v2#2：JIT 触达提示仅在即时路由时给（显式前缀指定是明确意志，不提示）
+      startWorkRun(route.text, { ...route, path: workPath }, !parsePrefix(request).path);
     } catch (e) {
       say(`⚠ ${String(e)}`);
       currentRunId = null;
@@ -547,7 +665,8 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   }
 
   async function resumeRun(runId: string): Promise<void> {
-    pendingResume = null;
+    // 交互 P2：只在续的就是挂起目标时清 pendingResume——「继续 <其他runId>」失败（typo/已终态）不得丢搁置提示
+    if (pendingResume === runId) pendingResume = null;
     chatSticky = false; // 交互v2#3：恢复工作相位，退出问答粘性
     say(`恢复运行 ${runId}…`);
     currentRunId = runId;
@@ -641,15 +760,30 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
             await resumeRun(opts.resumeRunId); // 显式 --resume 才直接续跑
             return;
           }
-          // v1.7：打开不再自动复活旧 run——只提示，用户主导（continue 续跑 / 新需求自动搁置旧的）；v1.8：stopped（中断/搁置/耗尽）同样可续跑
-          const resumable = runs.filter((r) => isResumable(r.status)).at(-1);
-          pendingResume = resumable?.id ?? null;
+          // v1.7：打开不再自动复活旧 run——只提示，用户主导（「继续 <runId>」续跑 / 新需求照常开新循环）；v1.8：stopped（中断/搁置/耗尽）同样可续跑
+          const resumable = runs
+            .filter((r) => isResumable(r.status))
+            .sort((a, b) => b.createdTs.localeCompare(a.createdTs)); // 新的在前（ISO-8601 字典序即时序）
+          pendingResume = resumable[0]?.id ?? null;
           // T32 根治：欢迎/续跑提示改走 widget——聊天容器的启动期消息会被 pi 双添加
           // （entry_appended 实时路径 + renderInitialMessages 追加式重画，不清空容器）；
           // widget 按键替换天然单份，且欢迎语仅空闲时相关，开跑/首输入即隐
           const welcomeLines = renderWelcome().split("\n");
-          if (resumable) {
-            welcomeLines.push("", `⏸ 有未完成循环「${resumable.title ?? resumable.id}」（${resumable.id}）`, "回「继续」续跑 · /genpi-stop 放弃 · 直接输入新需求将自动搁置它（台账保留）");
+          if (resumable.length > 0) {
+            // 交互 P2：多搁置 run 不再只见最新——列表可见 + 「继续 <runId>」指定续跑
+            const lines = resumable.slice(0, 5).map((r) => `  ${r.id}  ${r.title ?? r.request.slice(0, 24)}（${r.status}）`);
+            welcomeLines.push(
+              "",
+              `⏸ ${resumable.length} 个未完成循环（回「继续」续最新 · 「继续 <runId>」续指定）：`,
+              ...lines,
+              ...(resumable.length > 5 ? [`  … 共 ${resumable.length} 个（genpi runs 查全部）`] : []),
+              "/genpi-stop 放弃最新 · 直接输入新需求照常开新循环（本循环保留，回「继续」仍可续跑）",
+            );
+          }
+          // 契约 33：跨会话队列不自动跑（用户主导），一行提示可发现
+          const queued = await runQueue.list();
+          if (queued.length > 0) {
+            welcomeLines.push("", `📥 队列有 ${queued.length} 个待办（任一 run 结束后自动接续 · /genpi-queue 查看）`);
           }
           pushStartupNotices(welcomeLines);
           uiRef?.setWidget("genpi-welcome", welcomeLines);
@@ -683,6 +817,13 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       if (logm) {
         echoUser();
         void showGenpiLog(Number(logm[2] ?? 15)); // fire-and-forget（T37：input handler 不得 await 异步链）
+        return { action: "handled" };
+      }
+      // 契约 33：队列查看/移除（运行/门禁/空闲期均可用）
+      const qcmd = parseQueueCommand(text);
+      if (qcmd) {
+        echoUser();
+        void handleQueueCommand(qcmd);
         return { action: "handled" };
       }
       // 门禁期预览命令：p 拉取审批对象内容（按需，不默认刷屏）
@@ -723,6 +864,11 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         case "gate": {
           const cmd = r.gateCommand;
           if (!cmd) break;
+          if (cmd.kind === "shelve") {
+            // 门禁第五动词（交互 P0）：s=搁置——run 转 stopped 可续（既有 stopActiveRun 能力入口化）；不入 decide
+            void stopActiveRun();
+            break;
+          }
           let d: GateDecision;
           if (cmd.kind === "approve") d = { kind: "approve" };
           else if (cmd.kind === "reject") d = { kind: "reject" };
@@ -733,18 +879,29 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         case "gate-hint":
           ctx.ui.notify(r.hint ?? gateHint(), "info");
           break;
-        case "resume":
-          if (pendingResume) {
-            const id = pendingResume;
+        case "resume": {
+          // 交互 P2：「继续」续最新 ·「继续 <runId>」续指定（不存在/不可续由 engine.resume 报错上屏）
+          const id = r.resumeId ?? pendingResume;
+          if (id) {
             pendingResume = null;
             void resumeRun(id);
           } else {
             ctx.ui.notify("没有可恢复的循环", "info");
           }
           break;
-        case "steer":
-          if (currentRunId) engine.steer(currentRunId, text);
+        }
+        case "queue":
+          void enqueueQueuedRequest(text);
           break;
+        case "steer": {
+          if (currentRunId) {
+            // 交互 P0：直答前缀 0 在运行期不被 honored 为 chat（并发投递 pi 会话不安全），但裸前缀不得泄漏进 steering 文本——剥除后注入
+            const p = parsePrefix(text);
+            engine.steer(currentRunId, p.path === "chat" ? p.text : text);
+            say("↪ 插话已记录，将在下一步边界生效"); // 交互 P0：steering 曾零回显，用户无法确认插话是否被接收
+          }
+          break;
+        }
         case "routing-queue":
           // 路由中：入队不丢字（回显+瞬时提示），路由完成后统一注入
           routingBuffer.push(text);
@@ -803,7 +960,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
 export async function runDemoMode(): Promise<number> {
   const frames = [
     renderWelcome(),
-    `› 加定时发布\n\n${fmtRoute("feature", "模型判断", "model")}`,
+    `› 加定时发布\n\n${fmtRoute("feature", "新功能/改动", "model")}`,
     "❓ 定时到点自动上线？\n\n› 是，到点自动 visible",
     "▸ IMPLEMENT\n[IMPLEMENT] T1 schema 迁移 ✓\n[IMPLEMENT] T2 定时任务 ✓",
     renderGateBlock({ gate: "GATE_DESIGN", artifact: "design.md（23 行）" }),

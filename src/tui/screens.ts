@@ -55,13 +55,14 @@ export function fmtRoute(
 
 /** 门禁操作提示（一行）：聊天命令驱动，无模态弹窗（防误触）。 */
 export function gateHint(): string {
-  return DIM("回复 a 批准 · c <修改意见> 要求修改 · r 终止 · p 预览内容");
+  return DIM("回复 a 批准 · c <修改意见> 要求修改 · r 终止 · s 搁置稍后 · p 预览内容");
 }
 
-/** 门禁块：首门禁两行（含 a/c/r/p 教学），此后一行紧凑——不倒产物正文，预览用 p 按需拉取（T26）。 */
+/** 门禁块：首门禁两行（含 a/c/r/s/p 教学），此后一行紧凑——不倒产物正文，预览用 p 按需拉取（T26）。 */
 export function renderGateBlock(s: GateScreenState, showHint = true): string {
   const head = `${ACCENT("⏸ GATE")} ${BOLD(s.gate)} ${DIM("· 审批对象: " + s.artifact)}`;
-  return showHint ? [head, gateHint()].join("\n") : head;
+  const lines = s.consequence ? [head, s.consequence] : [head]; // 交互 P1：批准后果默认可见（GATE_MR）
+  return showHint ? [...lines, gateHint()].join("\n") : lines.join("\n");
 }
 
 /** /genpi log：phase-history 尾部格式化（一行一事件：时分秒 from→to event · note）——T30 观测性。 */

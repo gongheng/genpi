@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { ResolvedConfig } from "../config";
 import type { EngineEvent, GateDecision, PathId, RunId, RunRecord, StateId, StepEvent, StepResult, StepRunner, StepSpec, Tier } from "../types";
 import type { Ledger } from "./ledger";
-import { chainFor, PATHS, type PathDef } from "./paths";
+import { chainFor, gateAutoReason, PATHS, type PathDef } from "./paths";
 import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, tick } from "./tasks";
 import { ARTIFACT_FILE, artifactDefect } from "./artifacts";
 import { masksExitCode } from "../agent/step-runner";
@@ -194,6 +194,13 @@ export class LoopEngine {
       }
     }
     if (rec.status === "gate" || (rec.status === "stopped" && def.gates[rec.currentState])) {
+      // 契约 32：策略自动批准的门禁不重开人工审批——置回 active 由 drive 落在门禁态走自动分支
+      if (def.gates[rec.currentState] && gateAutoReason(rec.currentState, this.deps.config.gates, rec.tier)) {
+        rec.status = "active";
+        await this.deps.ledger.writeRun(runDir, rec);
+        await this.drive(runDir, def);
+        return;
+      }
       // stopped 停在门禁态同样重开（契约 19：转 stopped 可续跑，v1.8 修正与提示语/README 的一致性）
       rec.status = "gate";
       await this.deps.ledger.writeRun(runDir, rec);
@@ -206,6 +213,7 @@ export class LoopEngine {
         gate: rec.currentState,
         artifactPath: gate?.artifact === "mr" ? "MR 变更摘要" : join(basename(runDir), gate?.artifact ?? ""),
         ...(preview ? { preview } : {}),
+        ...(gate?.artifact === "mr" ? { consequence: gateMrConsequence(rec.tier, preview) } : {}), // 交互 P1：同 drive 门禁分支
       });
       return; // 重新摆上 GATE，继续死等 decide
     }
@@ -238,43 +246,48 @@ export class LoopEngine {
       return;
     }
     // approve
-    if (rec.currentState === "GATE_MR") {
-      // MR 描述富化（P3）：需求原话/路径/分级/产物指路写 mr-body.md（台账内可审计），--body-file 传入；写失败退回默认文案
-      const bodyFile = join(runDir, "mr-body.md");
-      try {
-        writeFileSync(bodyFile, [
-          `genpi run ${runId}`,
-          rec.title ? `标题：${rec.title}` : "",
-          `需求：${rec.request}`,
-          `路径：${rec.path}${rec.tier ? `/${rec.tier}` : ""}`,
-          `产物：${join(basename(runDir), "design.md")} · ${join(basename(runDir), "tasks.md")}`,
-        ].filter(Boolean).join("\n"));
-      } catch {
-        /* body 写失败：pushAndMr 退回 --body 默认文案 */
-      }
-      const r = await this.deps.git.pushAndMr(rec.worktree ?? this.deps.projectRoot, {
-        mrTarget: this.deps.config.mrTarget,
-        runId,
-        summary: `genpi run ${runId}`,
-        ...(existsSync(bodyFile) ? { bodyFile } : {}),
-      });
-      await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "GATE_MR", to: "ARCHIVE", event: `push_${r.mode}`, note: r.url });
-      // 契约 31：仅当 genpi 自己在 GitHub 上真建成了 PR（mode=mr）才批准即合并；manual（无 gh/非 GitHub/仅推送）与现状一致
-      if (r.mode === "mr") {
-        const m = await this.deps.git.mergeAndClean(this.deps.projectRoot, rec.worktree ?? this.deps.projectRoot, { runId, prUrl: r.url });
-        await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "GATE_MR", to: "ARCHIVE", event: m.ok ? "merged" : "merge_failed", note: m.note });
-        // 合并失败不判 run 失败（契约 14 精神：代码已交付到 PR）——worktree/分支保留，合并后 genpi clean 可回收
-        this.#emit(
-          m.ok
-            ? { type: "run_notice", runId, note: `${m.note} · ${m.prUrl}` }
-            : { type: "run_warning", runId, note: `自动合并未完成（worktree 与分支保留，合并后可 genpi clean 回收）：${m.note} · PR：${m.prUrl}` },
-        );
-      }
-    }
+    if (rec.currentState === "GATE_MR") await this.#approveMr(runDir, rec); // 契约 31：推送/建 PR/批准即合并（人工与策略自动共用路径）
     rec.currentState = gate.approveTo;
     rec.status = "active";
     await this.deps.ledger.writeRun(runDir, rec);
     await this.drive(runDir, def);
+  }
+
+  /** GATE_MR 批准动作（decide 人工批准与契约 32 策略自动批准共用）：MR 描述富化 → pushAndMr →
+   *  建成 PR（mode=mr）则批准即合并（契约 31）。失败不判 run 失败（代码已交付到 PR）。 */
+  async #approveMr(runDir: string, rec: RunRecord): Promise<void> {
+    const runId = rec.id;
+    // MR 描述富化（P3）：需求原话/路径/分级/产物指路写 mr-body.md（台账内可审计），--body-file 传入；写失败退回默认文案
+    const bodyFile = join(runDir, "mr-body.md");
+    try {
+      writeFileSync(bodyFile, [
+        `genpi run ${runId}`,
+        rec.title ? `标题：${rec.title}` : "",
+        `需求：${rec.request}`,
+        `路径：${rec.path}${rec.tier ? `/${rec.tier}` : ""}`,
+        `产物：${join(basename(runDir), "design.md")} · ${join(basename(runDir), "tasks.md")}`,
+      ].filter(Boolean).join("\n"));
+    } catch {
+      /* body 写失败：pushAndMr 退回 --body 默认文案 */
+    }
+    const r = await this.deps.git.pushAndMr(rec.worktree ?? this.deps.projectRoot, {
+      mrTarget: this.deps.config.mrTarget,
+      runId,
+      summary: `genpi run ${runId}`,
+      ...(existsSync(bodyFile) ? { bodyFile } : {}),
+    });
+    await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "GATE_MR", to: "ARCHIVE", event: `push_${r.mode}`, note: r.url });
+    // 契约 31：仅当 genpi 自己在 GitHub 上真建成了 PR（mode=mr）才批准即合并；manual（无 gh/非 GitHub/仅推送）与现状一致
+    if (r.mode === "mr") {
+      const m = await this.deps.git.mergeAndClean(this.deps.projectRoot, rec.worktree ?? this.deps.projectRoot, { runId, prUrl: r.url });
+      await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "GATE_MR", to: "ARCHIVE", event: m.ok ? "merged" : "merge_failed", note: m.note });
+      // 合并失败不判 run 失败（契约 14 精神：代码已交付到 PR）——worktree/分支保留，合并后 genpi clean 可回收
+      this.#emit(
+        m.ok
+          ? { type: "run_notice", runId, note: `${m.note} · ${m.prUrl}` }
+          : { type: "run_warning", runId, note: `自动合并未完成（worktree 与分支保留，合并后可 genpi clean 回收）：${m.note} · PR：${m.prUrl}` },
+      );
+    }
   }
 
   /** 契约 13：入队，下一 step 边界前置注入；不引发状态跳跃。 */
@@ -454,12 +467,26 @@ export class LoopEngine {
       }
       const gate = def.gates[state];
       if (gate) {
+        // 契约 32：门禁策略——自动批准由引擎代码按用户配置的机器策略执行（模型无权放行的不变量不破）：
+        // GATE_MR 自动批准 = 完整批准路径（推送/建 PR/批准即合并，#approveMr）；其余直接进 approveTo。
+        const auto = gateAutoReason(state, this.deps.config.gates, rec.tier);
+        if (auto) {
+          await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: state, event: "gate_auto", note: auto });
+          this.#emit({ type: "run_notice", runId, note: `⚙ ${state} 按门禁策略自动批准（${auto}）` });
+          if (state === "GATE_MR") await this.#approveMr(runDir, rec);
+          rec.currentState = gate.approveTo;
+          rec.status = "active";
+          await this.deps.ledger.writeRun(runDir, rec);
+          continue;
+        }
         rec.status = "gate"; // 契约 3：死等 decide，模型不能自我放行
         await this.deps.ledger.writeRun(runDir, rec);
         const artifactPath = gate.artifact === "mr" ? "MR 变更摘要" : join(basename(runDir), gate.artifact);
         const preview = gate.artifact === "mr" && rec.worktree ? await this.deps.git.mrPreview(rec.worktree, rec.baseSha) : undefined;
+        // 交互 P1：批准后果默认随门禁块可见（契约 31 后 a=合并，此前后果只在 p 预览里）；T2/大变更追加风险标注
+        const consequence = gate.artifact === "mr" ? gateMrConsequence(rec.tier, preview) : undefined;
         await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: state, event: "gate_opened", note: gate.artifact });
-        this.#emit({ type: "gate_opened", runId, gate: state, artifactPath, ...(preview ? { preview } : {}) });
+        this.#emit({ type: "gate_opened", runId, gate: state, artifactPath, ...(preview ? { preview } : {}), ...(consequence ? { consequence } : {}) });
         return;
       }
       // 工作态（IMPLEMENT 逐任务循环，其余单步）
@@ -673,25 +700,30 @@ export class LoopEngine {
       }
       this.#emit({ type: "step_finished", runId, state, ok: result.ok, ...(result.aborted ? { aborted: true } : { summary: result.summary, ...(result.artifacts.length > 0 ? { artifacts: result.artifacts } : {}), ...(result.usage ? { usage: result.usage } : {}) }) });
       if (!result.ok || questions.length === 0 || ++rounds >= QA_MAX_ROUNDS) return result;
-      for (const q of questions) {
-        this.#emit({ type: "agent_question", runId, text: q });
-        const a = await this.deps.ask(q);
-        // 自审七遍：ask 挂起期间被同 run 的 resume 取代——recNow.status 检查拦不住（resume 置回 active），
-        // pendingAbort 也拦不住（新 drive 启动即清）。代际对比是唯一可靠的退出信号
-        if (superseded()) return { ok: false, aborted: true, summary: "已被新代际取代", artifacts: [], evidence: [] };
-        const prev = this.qa.get(runId) ?? "";
-        this.qa.set(runId, `${prev}Q:${q}\nA:${a}\n`);
-        // Q&A 等待期间被 stop/abort（含 Q&A 期 escape//genpi-stop，自洽修复）：逐问检查——
-        // 立即终止，不再多问也不再多跑一步（旧版整批问完才查，废弃后还会把下一问抛给用户）
-        if (this.pendingAbort) {
-          this.pendingAbort = false;
-          return { ok: false, aborted: true, summary: "Q&A 期间停止", artifacts: [], evidence: [] };
-        }
-        const recNow = await this.deps.ledger.readRun(runDir);
-        if (recNow.status !== "active") {
-          this.pendingAbort = false;
-          return { ok: false, aborted: true, summary: "Q&A 期间停止", artifacts: [], evidence: [] };
-        }
+      // 交互 P1：多问合并为一条编号 ❓ 一次作答——旧逐问逐答会把用户粘的多行答案全部喂给第一问；
+      // 单问走原提示形态（无编号无附加语），批量则编号+作答方式提示。guard 语义等价：一次作答一次检查
+      const batch = questions.length > 1;
+      const qText = batch
+        ? `${questions.map((q, i) => `❓${i + 1}. ${q}`).join("\n")}\n（多问可一次作答：逐行/分段按序对应各问）`
+        : questions[0];
+      this.#emit({ type: "agent_question", runId, text: qText });
+      const a = await this.deps.ask(qText);
+      // 自审七遍：ask 挂起期间被同 run 的 resume 取代——recNow.status 检查拦不住（resume 置回 active），
+      // pendingAbort 也拦不住（新 drive 启动即清）。代际对比是唯一可靠的退出信号
+      if (superseded()) return { ok: false, aborted: true, summary: "已被新代际取代", artifacts: [], evidence: [] };
+      const parts = batch ? splitBatchAnswer(a, questions.length) : [a];
+      const prev = this.qa.get(runId) ?? "";
+      this.qa.set(runId, prev + questions.map((q, i) => `Q:${q}\nA:${parts[i]}\n`).join(""));
+      // Q&A 等待期间被 stop/abort（含 Q&A 期 escape//genpi-stop，自洽修复）：批后立即终止——
+      // 不再多问也不再多跑一步
+      if (this.pendingAbort) {
+        this.pendingAbort = false;
+        return { ok: false, aborted: true, summary: "Q&A 期间停止", artifacts: [], evidence: [] };
+      }
+      const recNow = await this.deps.ledger.readRun(runDir);
+      if (recNow.status !== "active") {
+        this.pendingAbort = false;
+        return { ok: false, aborted: true, summary: "Q&A 期间停止", artifacts: [], evidence: [] };
       }
     }
   }
@@ -756,6 +788,42 @@ export class LoopEngine {
       .filter(Boolean)
       .join("\n\n");
   }
+}
+
+/** 大变更阈值（交互 P1）：GATE_MR 后果行标注变更规模的门槛（文件数 / ±行数）。 */
+export const MR_BIG_FILES = 10;
+export const MR_BIG_DELTA = 600;
+
+/** GATE_MR 默认门禁块后果行（交互 P1，纯函数测试面）：契约 31 后批准=合并，后果必须在默认门禁块可见（此前只在 p 预览）。
+ *  风险分级强化：T2 提示安全轴；diff --stat 汇总行超阈值时标注变更规模。preview 缺失（mrPreview 失败）只给基线文案。 */
+export function gateMrConsequence(tier: Tier | undefined, preview: string | null | undefined): string {
+  let note = "批准 = 推送分支 → 建 PR → 自动 rebase 合并进主分支 → 清理 worktree/分支";
+  const m = preview ? /(\d+) files? changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/.exec(preview) : null;
+  const files = m ? Number(m[1]) : 0;
+  const delta = m ? Number(m[2] ?? 0) + Number(m[3] ?? 0) : 0;
+  if (tier === "t2") note += "；T2 高风险：批准前重点审查安全轴（认证/加密/迁移/公共契约）";
+  if (files >= MR_BIG_FILES || delta >= MR_BIG_DELTA) note += `；变更较大（${files} 文件 / ±${delta} 行）`;
+  return note;
+}
+
+/** 批量问答的答案切分（交互 P1，纯函数测试面）：n 问对应 n 份答案——优先空行分段，段不足按非空行，
+ *  都凑不齐则整段答案给每一问（宁重复不丢信息，模型读 Q/A 对时上下文完整）。 */
+export function splitBatchAnswer(answer: string, n: number): string[] {
+  const clean = answer.trim();
+  if (n <= 1) return [clean];
+  const paras = clean.split(/\n\s*\n/).map((t) => t.trim()).filter(Boolean);
+  if (paras.length >= n) {
+    const parts = paras.slice(0, n - 1);
+    parts.push(paras.slice(n - 1).join("\n\n"));
+    return parts;
+  }
+  const lines = clean.split("\n").map((t) => t.trim()).filter(Boolean);
+  if (lines.length >= n) {
+    const parts = lines.slice(0, n - 1);
+    parts.push(lines.slice(n - 1).join(" "));
+    return parts;
+  }
+  return Array.from({ length: n }, () => clean);
 }
 
 /** T38/D6：用量人读格式（phase-history 与步末摘要共用）：in 12.3k/out 1.2k tok */

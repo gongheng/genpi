@@ -133,7 +133,7 @@ export function createYamlFilter(): YamlFilter {
 export interface MapContext {
   /** 当前步骤叙事的过滤器；步结束即重置（Q&A 重跑同一步的叙事不得被上一次的结果块封死） */
   yaml: YamlFilter;
-  /** 首门禁带 a/c/r/p 教学：调用方在 gate_opened 后置 true（与 TUI 同） */
+  /** 首门禁带 a/c/r/s/p 教学：调用方在 gate_opened 后置 true（与 TUI 同） */
   gateTaught: boolean;
   projectRoot: string;
   /** 当前工作态（state_entered 更新）：流式 chunk 的 messageId 按步骤划分——Zed 以 messageId 变化分消息 */
@@ -170,7 +170,7 @@ export function mapEngineEvent(e: EngineEvent, ctx: MapContext): { updates: Sess
       return { updates: [msg(`❓ ${e.text}\n（直接回复本消息即可；模板题可整段复制修改后发回）`)], stop: "question" };
     case "gate_opened":
       return {
-        updates: [msg(renderGateBlock({ gate: e.gate, artifact: `${e.artifactPath}${gateMetaNote(ctx.projectRoot, e.artifactPath)}` }, !ctx.gateTaught))],
+        updates: [msg(renderGateBlock({ gate: e.gate, artifact: `${e.artifactPath}${gateMetaNote(ctx.projectRoot, e.artifactPath)}`, ...(e.consequence ? { consequence: e.consequence } : {}) }, !ctx.gateTaught))], // 交互 P1：后果默认可见
         stop: "gate",
       };
     case "run_done":

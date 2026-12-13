@@ -1,5 +1,6 @@
 // genpi 入口：数据根独立 → 配置 → pi 扩展继承清理 → 凭证检查 → TUI；install/uninstall/list/update 顶层命令（对齐 pi 习惯）/--resume/--demo-run/--selftest/runs/clean
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyDataRoot, hasCredentials, resolveConfig, resolveProjectRoot } from "../src/config";
@@ -9,6 +10,8 @@ import { createFsLedger, isResumable } from "../src/engine/ledger";
 import type { RunRecord } from "../src/types";
 import { createShellExec, executeCleanup, planCleanup } from "../src/engine/worktree";
 import { encodeCwd, executeSessionCleanup, planSessionCleanup, pruneEmptySessionDirs } from "../src/engine/sessions";
+import type { PhaseHistoryEntry } from "../src/engine/ledger";
+import { computeStats, formatStats } from "../src/stats";
 
 /** CLI 帮助（用户第一触点）：与 README「使用」节保持同步——新能力必须进这里，否则用户只能靠读源码发现 */
 const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌 pi）
@@ -17,6 +20,7 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi                       在项目目录打开 TUI，直接描述需求
   genpi --resume <runId>      从台账恢复中断的循环
   genpi runs [--active]       列出台账 run（可续跑在前；--active 只列可续跑）——runId 由此获取
+  genpi stats [--json]        台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量——纪律价值的实测数字
   genpi --demo-run            无模型演示模式（无需凭证）
   genpi --selftest            自检：数据根/配置/方法论资源/SDK
   genpi acp                    ACP v1 agent（stdio NDJSON）——供 Zed 等 ACP 客户端的 Agent Panel 接入（README「在 Zed 中使用」）
@@ -38,7 +42,9 @@ TUI 内（单输入框，相位决定语义）：
                                 ops = 运维直通：合并 PR/分支、清理分支/worktree 在主仓直接执行，不建 worktree/分支/PR
   直答后的问句形追问          → 粘性续答，不重路由
   运行中直接打字              → steering 插话（路由中输入入队不丢字）
-  ⏸ 门禁：a 批准 · c <意见> 打回 · r 终止 · p 预览
+  运行/门禁期 1-5 <需求>      → 入队（当前 run 结束后自动接续，不再自动搁置旧 run）
+  /genpi-queue                → 查看队列 · /genpi-queue drop <序号> 移除
+  ⏸ 门禁：a 批准 · c <意见> 打回 · r 终止 · s 搁置稍后 · p 预览
                                 GATE_MR 批准 = 推送 → 建 PR → 自动合并（rebase）→ 清理 worktree 与本地/远端分支
   ESC 中断当前步骤（run 搁置可续）· Ctrl-C ×2 退出（台账实时落盘）
   /genpi log [n]              → 转移史（路由决策/预算/验证诊断）
@@ -49,6 +55,8 @@ TUI 内（单输入框，相位决定语义）：
   mrTarget · branchPrefix · worktreeDir · budget · worktreeSetup（如 "npm ci"）
   models.{implementer,reviewer,router}（"prov/model-id"）
   persistStepSessions: false  → 步骤会话不落盘（索引照常，审计靠台账，零磁盘增长）
+  gates（契约 32，门禁策略）：design: always|t2only|never · prd/mr: always|never（缺省 always）
+    例：{"gates":{"design":"t2only"}} —— 仅 T2 高风险人工审设计；mr=never=自动推送+合并（高风险，慎用）
 
 产物：<项目>/.genpi/{config.json, runs/<runId>/, routing.jsonl, conversation.md}
 文档：README.md · docs/onboarding.md`;
@@ -120,6 +128,15 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
     return runsCli(args.activeOnly, projectRoot);
+  }
+  if (argv[0] === "stats") {
+    // 契约 34：台账只读聚合（首验通过率/门禁驳回/预算烧毁…）——不依赖 git 与模型凭证
+    const args = parseStatsArgs(argv.slice(1));
+    if (!args.ok) {
+      console.error(args.error);
+      return 2;
+    }
+    return statsCli(args.json, projectRoot);
   }
   if (argv[0] === "clean") {
     // T38/C5：worktree/分支清理（干跑列示，--force 执行）；台账 .genpi/runs 永久保留（审计）；不依赖模型凭证
@@ -241,6 +258,33 @@ export function formatRunList(runs: RunRecord[], opts: { activeOnly?: boolean } 
 async function runsCli(activeOnly: boolean, projectRoot: string): Promise<number> {
   const runs = await createFsLedger().listRuns(projectRoot);
   console.log(formatRunList(runs, { activeOnly }));
+  return 0;
+}
+
+// ---------- genpi stats：台账只读聚合（契约 34；首验通过率/门禁驳回/预算烧毁——「纪律有值」的实测数字） ----------
+
+/** stats 参数校验（纯函数，测试面）：只认 --json。 */
+export function parseStatsArgs(argv: string[]): { ok: true; json: boolean } | { ok: false; error: string } {
+  const rest = argv.filter((a) => a !== "--json");
+  if (rest.length > 0) return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi stats [--json]` };
+  return { ok: true, json: argv.includes("--json") };
+}
+
+async function statsCli(json: boolean, projectRoot: string): Promise<number> {
+  const ledger = createFsLedger();
+  const runs = await ledger.listRuns(projectRoot);
+  const histories: Record<string, PhaseHistoryEntry[]> = {};
+  for (const r of runs) {
+    try {
+      const dir = await ledger.runDir(projectRoot, r.id);
+      const raw = await readFile(join(dir, "phase-history.jsonl"), "utf8");
+      histories[r.id] = raw.split("\n").filter(Boolean).map((l) => JSON.parse(l) as PhaseHistoryEntry);
+    } catch {
+      histories[r.id] = []; // 历史缺失/损坏：该 run 按空统计，不影响整体
+    }
+  }
+  const report = computeStats(runs, histories);
+  console.log(json ? JSON.stringify(report, null, 2) : formatStats(report));
   return 0;
 }
 

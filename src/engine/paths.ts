@@ -1,4 +1,5 @@
-// 五路径状态转移表（纯数据）——契约 3/5/20/22/30 的数据基础
+// 五路径状态转移表（纯数据）——契约 3/5/20/22/30/32 的数据基础
+import type { GatesConfig } from "../config";
 import type { PathId, StateId, Tier } from "../types";
 
 export interface GateDef {
@@ -71,4 +72,20 @@ export const PATHS: Record<PathId, PathDef> = {
 /** 取路径在指定 tier 下的状态链（契约 20）：tierChains 优先，缺省 t1 全链（旧 run 无 tier 同样回退）。 */
 export function chainFor(def: PathDef, tier?: Tier): StateId[] {
   return def.tierChains?.[tier ?? "t1"] ?? def.states;
+}
+
+/** 门禁策略判定（契约 32，纯函数测试面）：返回非空串 = 按策略自动批准（值即落史理由）；null = 人工门禁（现状死等 decide）。
+ *  「模型无权自我放行」的不变量不破：自动批准由引擎代码按用户配置的机器策略执行，与模型输出无关。
+ *  GATE_DESIGN 三级（t2only=仅 T2 高风险人工审）；GATE_PRD/GATE_MR 两级。缺省 always（现状不变）。 */
+export function gateAutoReason(state: StateId, gates: GatesConfig | undefined, tier?: Tier): string | null {
+  const g = gates ?? {};
+  if (state === "GATE_DESIGN") {
+    const p = g.design ?? "always";
+    if (p === "never") return "gates.design=never";
+    if (p === "t2only" && tier !== "t2") return `gates.design=t2only 且 tier=${tier ?? "t1"}`;
+    return null;
+  }
+  if (state === "GATE_PRD" && g.prd === "never") return "gates.prd=never";
+  if (state === "GATE_MR" && g.mr === "never") return "gates.mr=never";
+  return null;
 }

@@ -145,7 +145,9 @@ export class Conversation {
       this.say(this.gatePreview());
       return { stopReason: "end_turn" };
     }
-    const r = routeUserInput(this.#phase, this.currentRunId, trimmed, this.pendingResume !== null, this.chatSticky);
+    // allowQueue=false（契约 33 v1 仅 TUI）：ACP 回合结算模型精细（挂停点/工作回合槽），队列自动接续暂不接入——
+    // 前缀输入维持旧行为（run 相位=steering / gate 相位=gate-hint），无静默吞字回归
+    const r = routeUserInput(this.#phase, this.currentRunId, trimmed, this.pendingResume !== null, this.chatSticky, false);
     switch (r.target) {
       case "start":
         return this.beginRun(trimmed);
@@ -162,6 +164,12 @@ export class Conversation {
         this.say("没有可恢复的循环");
         return { stopReason: "end_turn" };
       case "gate": {
+        // 门禁第五动词 s=搁置（与 TUI 同义，交互 P0）：run → stopped 可续；必须在 decide 之前拦截——
+        // decide 对未知 kind 会落 approve 分支，shelve 一旦漏过去就是误合并
+        if (r.gateCommand?.kind === "shelve") {
+          await this.stopActiveRun();
+          return { stopReason: "end_turn" };
+        }
         // 回合同样挂到下一停点：approve/request_changes → 引擎续跑到下一门禁或 done；reject → run_done。先注册等待者再放行引擎
         const turn = this.waitTurn();
         this.#phase = "run";
@@ -182,9 +190,15 @@ export class Conversation {
         this.routingBuffer.push(trimmed); // 路由完成后注入（不丢字）；TUI 的 notify 提示在此为消息
         this.say("已记录，路由完成后注入");
         return { stopReason: "end_turn" };
-      case "steer":
-        if (this.currentRunId) this.#booted.engine.steer(this.currentRunId, trimmed); // 运行中插话：下一 step 边界注入，立即结束本条
+      case "steer": {
+        if (this.currentRunId) {
+          // 交互 P0：直答前缀 0 运行期维持 steering，但裸前缀不得泄漏进 steering 文本——剥除后注入；回显补零反馈缺口
+          const p = parsePrefix(trimmed);
+          this.#booted.engine.steer(this.currentRunId, p.path === "chat" ? p.text : trimmed); // 下一 step 边界注入，立即结束本条
+          this.say("↪ 插话已记录，将在下一步边界注入");
+        }
         return { stopReason: "end_turn" };
+      }
       case "chat-continue": {
         // 粘性续答（与 TUI 同式）：不重路由、不建 run；回合挂到回答完毕（chat 回合自带结算，不入工作回合槽）
         return this.chatTurn(trimmed, true);

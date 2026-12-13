@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { applyTuiEnvDefaults, escapeAction, isEscapeInput, parseGateCommand, routeUserInput, shouldInterceptInput, splitRoutingBuffer, toolPolicyAtRoute, type InputPhase } from "../src/tui/app";
-import { colorEnabled, renderWelcome } from "../src/tui/screens";
+import { applyTuiEnvDefaults, escapeAction, isEscapeInput, parseGateCommand, parseQueueCommand, routeUserInput, shouldInterceptInput, splitRoutingBuffer, toolPolicyAtRoute, type InputPhase } from "../src/tui/app";
+import { colorEnabled, renderGateBlock, renderWelcome } from "../src/tui/screens";
 
 describe("门禁命令解析（聊天内 a/c/r）", () => {
   it("① a/批准/通过/approve → 批准", () => {
@@ -11,6 +11,11 @@ describe("门禁命令解析（聊天内 a/c/r）", () => {
   it("② r/终止/reject → 终止", () => {
     for (const t of ["r", "终止", "停止", "reject"]) {
       expect(parseGateCommand(t).command).toEqual({ kind: "reject" });
+    }
+  });
+  it("③b s/搁置/稍后/暂停 → shelve（门禁第五动词，交互 P0）", () => {
+    for (const t of ["s", "S", "shelve", "搁置", "稍后", "暂停"]) {
+      expect(parseGateCommand(t).command).toEqual({ kind: "shelve" });
     }
   });
   it("③ c <意见> → request_changes 携 note；裸 c 给出补意见提示", () => {
@@ -78,6 +83,25 @@ describe("输入分流（聊天单输入框的调度核心）", () => {
     expect(routeUserInput("idle", null, "加个日志", false, true).target).toBe("start"); // 非问句（含交付动词）：粘性退出
     expect(routeUserInput("idle", null, "1 加个日志", false, true).target).toBe("start"); // 前缀优先（明确意志不受粘性影响）
     expect(routeUserInput("idle", null, "继续", true, true).target).toBe("resume"); // 续跑判定先于粘性
+    // 交互 P2：「继续 <runId>」指定续跑目标（多搁置 run 不再只见最新）
+    const rResume = routeUserInput("idle", null, "继续 20261213-1000-feature-a", true);
+    expect(rResume.target).toBe("resume");
+    expect((rResume as { resumeId?: string }).resumeId).toBe("20261213-1000-feature-a");
+    expect(routeUserInput("idle", null, "继续于上次", true).target).toBe("start"); // 非精确关键词不当恢复（既有回归）
+    expect(routeUserInput("idle", null, "1 继续", true).target).toBe("start"); // 前缀指令优先，不被续跑正则吃掉
+    // 显式带 id：无挂起循环也走 resume（新会话从 genpi runs 抄 runId 场景）
+    const rExplicit = routeUserInput("idle", null, "继续 20261213-1000-feature-a", false);
+    expect(rExplicit.target).toBe("resume");
+    expect((rExplicit as { resumeId?: string }).resumeId).toBe("20261213-1000-feature-a");
+    expect(routeUserInput("idle", null, "继续", false).target).toBe("start"); // 裸继续无挂起：仍按新需求
+    // 契约 33：运行/门禁期带路径前缀（1-5）= 明确新需求 → 入队；0 前缀与非前缀维持原语义
+    expect(routeUserInput("run", "r1", "1 加个日志").target).toBe("queue");
+    expect(routeUserInput("gate", "r1", "2 修登录超时").target).toBe("queue"); // 门禁期前缀不再吞成 gate-hint
+    expect(routeUserInput("run", "r1", "0 顺便问下这个函数干嘛的").target).toBe("steer"); // 0 直答运行期维持 steering
+    expect(routeUserInput("gate", "r1", "c 补测试").target).toBe("gate"); // 门禁命令优先级不受影响
+    // allowQueue=false（ACP 前端）：队列目标关闭，前缀输入维持旧行为
+    expect(routeUserInput("run", "r1", "1 加个日志", false, false, false).target).toBe("steer");
+    expect(routeUserInput("gate", "r1", "2 修登录超时", false, false, false).target).toBe("gate-hint");
   });
   it("⑨ routing 期缓冲分流（自审五遍）：带前缀项不随当前路由走——首条前缀重新路由，之后项入队，之前项按原语义；无前缀全原语义", () => {
     // 无前缀：全部按当前路径原语义（T36 既有行为不变）
@@ -165,5 +189,27 @@ describe("screens 颜色开关：NO_COLOR / FORCE_COLOR / 非 TTY（--demo-run |
       delete process.env.FORCE_COLOR;
       delete process.env.NO_COLOR;
     }
+  });
+});
+
+describe("队列命令解析（契约 33）", () => {
+  it("⑥ /genpi-queue 查看 / drop <序号> / 非法输入", () => {
+    expect(parseQueueCommand("/genpi-queue")).toEqual({ op: "list" });
+    expect(parseQueueCommand("/genpi-queue drop 2")).toEqual({ op: "drop", index: 2 });
+    expect(parseQueueCommand("/GENPI-QUEUE")).toEqual({ op: "list" }); // 大小写不敏感
+    expect(parseQueueCommand("/genpi-queue drop")).toBeNull(); // 缺序号不半解析
+    expect(parseQueueCommand("/genpi-queue drop 0")).toEqual({ op: "drop", index: 0 }); // 越界由执行层提示
+    expect(parseQueueCommand("/genpi-logs")).toBeNull();
+    expect(parseQueueCommand("/model")).toBeNull(); // pi 原生命令透传不受影响
+  });
+});
+
+describe("门禁块后果行（交互 P1）", () => {
+  it("⑦ GATE_MR 携 consequence 时默认可见；缺省不渲染", () => {
+    const withC = renderGateBlock({ gate: "GATE_MR", artifact: "MR 变更摘要", consequence: "批准 = 推送分支 → 建 PR → 自动 rebase 合并" });
+    expect(withC).toContain("批准 = 推送分支");
+    expect(withC).toContain("a 批准");
+    const without = renderGateBlock({ gate: "GATE_DESIGN", artifact: "design.md（4 行）" });
+    expect(without.split("\n")).toHaveLength(2); // 头 + 教学行
   });
 });

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFsLedger } from "../src/engine/ledger";
-import { GenpiActiveRunError, LoopEngine, type EngineDeps, type GitOps, type ResourceProvider } from "../src/engine/loop-engine";
+import { GenpiActiveRunError, gateMrConsequence, LoopEngine, splitBatchAnswer, type EngineDeps, type GitOps, type ResourceProvider } from "../src/engine/loop-engine";
 import { PATHS } from "../src/engine/paths";
 import { missingSections } from "../src/engine/artifacts";
 import type { ResolvedConfig } from "../src/config";
@@ -41,7 +41,7 @@ class FakeRunner implements StepRunner {
   }
 }
 
-function makeWorld(handler: FakeRunner["handler"], request = "加定时发布") {
+function makeWorld(handler: FakeRunner["handler"], request = "加定时发布", opts: { config?: Partial<ResolvedConfig>; mrMode?: "mr" | "manual" } = {}) {
   const projectRoot = mkProject();
   const events: EngineEvent[] = [];
   const asked: string[] = [];
@@ -58,6 +58,7 @@ function makeWorld(handler: FakeRunner["handler"], request = "加定时发布") 
   const resources: ResourceProvider = { byState: (s) => [`方法论:${s}`], preamble: () => "常驻约束" };
   const wtSeen = new Set<string>(); // P0 resume 补建：fake worktree 目录真建出来（existsSync 可判），复用/挂回 created=false
   const mergeCalls: { projectRoot: string; worktreeDir: string; prUrl: string }[] = []; // 契约 31：mergeAndClean 调用记录（manual 路径应恒为空）
+  const pushCalls: { worktreeDir: string; runId: string }[] = []; // 契约 32：pushAndMr 调用记录（自动批准≠跳过交付）
   const git: GitOps = {
     async mergeAndClean(projectRoot, worktreeDir, o) {
       mergeCalls.push({ projectRoot, worktreeDir, prUrl: o.prUrl });
@@ -77,8 +78,9 @@ function makeWorld(handler: FakeRunner["handler"], request = "加定时发布") 
     async mrPreview() {
       return "提交：\n- fake: 改动\n\n变更统计：\n a.txt | 1 +";
     },
-    async pushAndMr() {
-      return { mode: "manual", url: "https://example.com/compare/branch" };
+    async pushAndMr(worktreeDir, o) {
+      pushCalls.push({ worktreeDir, runId: o.runId }); // 契约 32：自动批准路径真调校验用
+      return { mode: opts.mrMode ?? "manual", url: "https://example.com/pr/1" };
     },
   };
   const deps: EngineDeps = {
@@ -94,7 +96,8 @@ function makeWorld(handler: FakeRunner["handler"], request = "加定时发布") 
       return "好的";
     },
   };
-  return { projectRoot, request, events, asked, deps, runner: deps.runner as FakeRunner, setupCalls, config, mergeCalls };
+  Object.assign(config, opts.config); // 契约 32：门禁策略等配置补丁（deps.config 同一对象，resume 中途改策略亦可测）
+  return { projectRoot, request, events, asked, deps, runner: deps.runner as FakeRunner, setupCalls, config, mergeCalls, pushCalls };
 }
 
 describe("LoopEngine", () => {
@@ -749,7 +752,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     expect(ensureCount).toBe(before); // 关键：不为终态 run 创建 worktree/分支
   });
 
-  it("㉞ 自洽修复：Q&A 期间 stop/escape 逐问生效——第二问不再抛给用户，run 转 stopped", async () => {
+  it("㉞ 自洽修复：批量问答挂起期 stop/escape——一次作答一次检查，run 转 stopped（交互 P1 后多问合并为一次 ask）", async () => {
     const mkQAWorld = () => {
       const w = makeWorld((spec, n) => {
         if (spec.state === "CLARIFY" && n === 1) return { questions: ["Q1?", "Q2?"], result: ok() };
@@ -759,36 +762,38 @@ describe("IMPLEMENT 逐任务循环", () => {
       const gate = new Promise<string>((r) => (release = r));
       w.deps.ask = async (q) => {
         w.asked.push(q);
-        return w.asked.length === 1 ? await gate : "好的"; // 第一问挂起等测试放行（确定性）
+        return w.asked.length === 1 ? await gate : "好的"; // 批量 ❓ 挂起等测试放行（确定性）
       };
       return { w, release: () => release("用户操作") };
     };
-    // 场景一：第一问挂起时 /genpi-stop（stop 置 stopped + pendingAbort）
+    // 场景一：批量 ❓ 挂起时 /genpi-stop（stop 置 stopped + pendingAbort）
     {
       const { w, release } = mkQAWorld();
       const engine = new LoopEngine(w.deps);
       expect(engine.abort()).toBe(false); // 无活跃循环：不受理（启动窗口，展示层提示改走 /genpi-stop）
       let runId = "";
       const startP = engine.start("feature", w.request, (id) => (runId = id)).then(() => "resolved");
-      await vi.waitFor(() => expect(w.asked).toEqual(["Q1?"]));
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1));
+      expect(w.asked[0]).toContain("Q1?");
+      expect(w.asked[0]).toContain("Q2?"); // 批量：两问一次抛出（编号 ❓），不再逐问
       await engine.stop(runId); // 用户 /genpi-stop：run 置 stopped，drive 仍挂在 ask 上
       release();
       await startP;
-      expect(w.asked).toEqual(["Q1?"]); // Q2 未再抛出
+      expect(w.asked).toHaveLength(1); // 一次作答一次检查：无第二次 ask
       const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8"));
       expect(rec.status).toBe("stopped");
     }
-    // 场景二：第一问挂起时 escape（abort 置 pendingAbort，不 stop）——drive 收 aborted 后置 stopped
+    // 场景二：批量 ❓ 挂起时 escape（abort 置 pendingAbort，不 stop）——drive 收 aborted 后置 stopped
     {
       const { w, release } = mkQAWorld();
       const engine = new LoopEngine(w.deps);
       let runId = "";
       const startP = engine.start("feature", w.request, (id) => (runId = id)).then(() => "resolved");
-      await vi.waitFor(() => expect(w.asked).toEqual(["Q1?"]));
+      await vi.waitFor(() => expect(w.asked).toHaveLength(1));
       expect(engine.abort()).toBe(true); // Q&A 期 escape：有活跃循环，受理
       release();
       await startP;
-      expect(w.asked).toEqual(["Q1?"]);
+      expect(w.asked).toHaveLength(1);
       const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8"));
       expect(rec.status).toBe("stopped");
       expect(w.events.some((e) => e.type === "run_stopped")).toBe(true);
@@ -1263,5 +1268,136 @@ describe("IMPLEMENT 逐任务循环", () => {
     await e2.decide(r2, { kind: "approve" });
     expect(w2.runner.calls.filter((s) => s.state === "IMPLEMENT").map((s) => s.instruction.includes("diagnosis-latest.md"))).toEqual([false, true, true]); // 败后重入仍携诊断
     expect(existsSync(join(w2.projectRoot, ".genpi", "runs", r2, "diagnosis-latest.md"))).toBe(false); // 重试成功后消费
+  });
+});
+
+describe("门禁策略（契约 32）", () => {
+  const designHandler = (spec: StepSpec) => {
+    if (spec.state === "DESIGN") return { result: ok(["design.md"]) };
+    if (spec.state === "VERIFY") return { result: ok([], [{ command: "npm test", exitCode: 0, outputTail: "ok" }]) };
+    return { result: ok() };
+  };
+
+  it("㊲ gates.design=never：DESIGN 后不摆人工门禁直接 PLAN（gate_auto 落史），GATE_MR 仍人工", async () => {
+    const w = makeWorld(designHandler, "加定时发布", { config: { gates: { design: "never" } } });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_MR"]); // 仅剩 MR 一道人工门
+    const entered = w.events.filter((e) => e.type === "state_entered").map((e) => (e as { state: string }).state);
+    expect(entered.indexOf("PLAN")).toBeGreaterThan(entered.indexOf("DESIGN")); // DESIGN → PLAN 直通
+    const history = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+    expect(history).toContain('"event":"gate_auto"');
+    expect(history).toContain("gates.design=never"); // 理由落史（审计可查）
+    await engine.decide(runId, { kind: "approve" });
+    expect(JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")).status).toBe("done");
+  });
+
+  it("㊳ gates.design=t2only：t1 跳过设计门，t2 仍人工审（高风险不降档）", async () => {
+    const w1 = makeWorld(designHandler, "加密存储", { config: { gates: { design: "t2only" } } });
+    const e1 = new LoopEngine(w1.deps);
+    const r1 = await e1.start("feature", w1.request, undefined, { tier: "t1" });
+    expect(w1.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_MR"]);
+    await e1.decide(r1, { kind: "approve" });
+    const w2 = makeWorld(designHandler, "加密存储", { config: { gates: { design: "t2only" } } });
+    const e2 = new LoopEngine(w2.deps);
+    const r2 = await e2.start("feature", w2.request, undefined, { tier: "t2" });
+    expect(w2.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_DESIGN"]); // T2 设计门照常人工审
+    await e2.decide(r2, { kind: "approve" });
+    expect(w2.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_DESIGN", "GATE_MR"]);
+    await e2.decide(r2, { kind: "approve" });
+    expect(JSON.parse(readFileSync(join(w2.projectRoot, ".genpi", "runs", r2, "run.json"), "utf8")).status).toBe("done");
+  });
+
+  it("㊴ gates.mr=never：GATE_MR 自动批准=完整批准路径（推送+建 PR+批准即合并），零人工门", async () => {
+    const w = makeWorld(designHandler, "修空指针", { config: { gates: { mr: "never" } }, mrMode: "mr" });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("bugfix", w.request);
+    expect(w.events.filter((e) => e.type === "gate_opened")).toHaveLength(0); // 全程零人工门禁
+    expect(JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")).status).toBe("done");
+    expect(w.pushCalls).toHaveLength(1); // 自动批准≠跳过交付：推送/建 PR 真被调
+    expect(w.mergeCalls).toHaveLength(1); // 契约 31 批准即合并照常
+    const history = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+    expect(history).toContain('"event":"gate_auto"');
+    expect(history).toContain('"event":"merged"');
+    expect(history).toContain("gates.mr=never");
+  });
+
+  it("㊵ gates.prd=never：prd 产物完成后自动批准到 DONE", async () => {
+    const w = makeWorld(() => ({ result: ok(["prd.md"]) }), "写登录需求文档", { config: { gates: { prd: "never" } } });
+    const engine = new LoopEngine(w.deps);
+    await engine.start("prd", w.request);
+    expect(w.events.filter((e) => e.type === "gate_opened")).toHaveLength(0);
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+  });
+
+  it("㊶ 搁置在人工门禁的 run，策略改为 never 后 resume 不重开门禁（自动批准接续）", async () => {
+    const w = makeWorld(designHandler);
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    expect(w.events.at(-1)?.type).toBe("gate_opened"); // 停在 GATE_DESIGN 死等
+    w.config.gates = { design: "never" }; // 用户中途改策略（deps.config 同一对象）
+    await engine.resume(runId);
+    const opened = w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate);
+    expect(opened).toEqual(["GATE_DESIGN", "GATE_MR"]); // 设计门不再重开；链尾 GATE_MR 照常人工开门
+    const entered = w.events.filter((e) => e.type === "state_entered").map((e) => (e as { state: string }).state);
+    expect(entered).toContain("PLAN"); // 自动批准接续推进
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR 仍人工收尾
+    expect(JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")).status).toBe("done");
+  });
+});
+
+describe("交互 P1（GATE_MR 后果分级 + 批量问答）", () => {
+  const designHandler = (spec: StepSpec) => {
+    if (spec.state === "DESIGN") return { result: ok(["design.md"]) };
+    if (spec.state === "VERIFY") return { result: ok([], [{ command: "npm test", exitCode: 0, outputTail: "ok" }]) };
+    return { result: ok() };
+  };
+
+  it("㊾ GATE_MR 门禁后果默认可见：gate_opened 携 consequence（批准=合并链）", async () => {
+    const w = makeWorld(designHandler);
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    await engine.decide(runId, { kind: "approve" }); // 过设计门
+    const mr = w.events.find((e) => e.type === "gate_opened" && (e as { gate: string }).gate === "GATE_MR") as { consequence?: string };
+    expect(mr.consequence).toContain("自动 rebase 合并");
+    expect(mr.consequence).toContain("清理 worktree/分支");
+    await engine.decide(runId, { kind: "approve" });
+  });
+
+  it("㋠ 后果分级（gateMrConsequence 纯函数）：T2 加安全轴；diff 汇总超阈值加规模标注；小变更只给基线", () => {
+    const big = " a.ts | 2 +\n b.ts | 3 +\n 12 files changed, 800 insertions(+), 50 deletions(-)";
+    expect(gateMrConsequence(undefined, big)).toContain("变更较大（12 文件 / ±850 行）");
+    expect(gateMrConsequence("t2", undefined)).toContain("安全轴");
+    const small = gateMrConsequence(undefined, " a.ts | 2 +\n 1 file changed, 2 insertions(+)");
+    expect(small).not.toContain("变更较大");
+    expect(small).toContain("批准 = 推送分支");
+    expect(gateMrConsequence(undefined, null)).not.toContain("变更较大"); // mrPreview 失败：只给基线
+  });
+
+  it("㋡ 批量问答：多问合并为编号 ❓ 一次作答，答案按序分发进 qa 上下文", async () => {
+    const w = makeWorld((spec, n) => {
+      if (spec.state === "CLARIFY" && n === 1) return { questions: ["Q1?", "Q2?"], result: ok() };
+      return { result: ok() };
+    });
+    w.deps.ask = async (q: string) => {
+      w.asked.push(q); // 沿用 makeWorld 的 asked 记录（替换闭包须自行记录）
+      return "答一\n\n答二"; // 空行分段：两问各得一份
+    };
+    const engine = new LoopEngine(w.deps);
+    await engine.start("feature", w.request);
+    expect(w.asked).toHaveLength(1);
+    expect(w.asked[0]).toContain("❓1. Q1?");
+    expect(w.asked[0]).toContain("❓2. Q2?");
+    expect(w.asked[0]).toContain("多问可一次作答");
+    const clarify2 = w.runner.calls.filter((c) => c.state === "CLARIFY")[1];
+    expect(clarify2.instruction).toContain("Q:Q1?\nA:答一");
+    expect(clarify2.instruction).toContain("Q:Q2?\nA:答二"); // 不再把「答一\n答二」整段喂给第一问
+  });
+
+  it("㋢ splitBatchAnswer 切分规则（纯函数）：段→行→整段兜底", () => {
+    expect(splitBatchAnswer("甲\n\n乙\n\n丙", 2)).toEqual(["甲", "乙\n\n丙"]); // 段超额并入末份
+    expect(splitBatchAnswer("甲\n乙", 2)).toEqual(["甲", "乙"]); // 行切分
+    expect(splitBatchAnswer("就一段", 3)).toEqual(["就一段", "就一段", "就一段"]); // 凑不齐：整段给每问（宁重复不丢信息）
+    expect(splitBatchAnswer("单问", 1)).toEqual(["单问"]);
   });
 });

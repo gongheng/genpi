@@ -82,28 +82,30 @@
                     └─────────────────┘
 ```
 
-### 3.2 模块清单（全部源码 ~2720 行 + 12 份方法论）
+### 3.2 模块清单（全部源码 ~6100 行 + 12 份方法论）
 
 | 文件 | 行数 | 一句话职责 | 关键契约 |
 | --- | --- | --- | --- |
 | `src/types.ts` | 97 | **单一类型源**：StateId/StepSpec（artifactRoots/verifyCommands）/StepResult（usage）/EngineEvent/RunRecord/Tier | — |
-| `src/engine/paths.ts` | 66 | 五路径状态与门禁**纯数据表** + tier 链变体（chainFor） | 3/5/20/22/30 |
-| `src/engine/ledger.ts` | 116 | 台账：runId 生成（title slug）/run.json 读写/phase-history append（含 usage）/会话滚动摘要 | 2/12/24 |
-| `src/engine/loop-engine.ts` | 487 | ★核心深模块：drive 循环/GATE 死等/budget（连续语义）/steering/中断/tier 链路由与豁免/pinned 验收注入/worktree 依赖引导/用量落账/PLAN 产物校验与 IMPLEMENT 入口三态/ops EXECUTE 指令/批准即合并编排 | 3/6/13/15/19/20/21/23/24/25/30/31 |
+| `src/engine/paths.ts` | 91 | 五路径状态与门禁**纯数据表** + tier 链变体（chainFor）+ 门禁策略判定（gateAutoReason） | 3/5/20/22/30/32 |
+| `src/engine/ledger.ts` | 208 | 台账：runId 生成（title slug）/run.json 读写/phase-history append（含 usage）/会话滚动摘要 | 2/12/24 |
+| `src/engine/loop-engine.ts` | 840 | ★核心深模块：drive 循环/GATE 死等/budget（连续语义）/steering/中断/tier 链路由与豁免/pinned 验收注入/worktree 依赖引导/用量落账/PLAN 产物校验与 IMPLEMENT 入口三态/ops EXECUTE 指令/批准即合并编排/门禁策略自动批准（#approveMr 共用） | 3/6/13/15/19/20/21/23/24/25/30/31/32 |
 | `src/engine/tasks.ts` | 45 | tasks.md 未勾选任务解析/回写勾选/验收命令提取（pinned 源） | — |
 | `src/engine/worktree.ts` | 162 | ensureWorktree（created 标志+setup 引导）/mrPreview(提交完整性+批准后果告知)/pushAndMr(降级)/mergeAndClean(批准即合并：rebase 合并→确认 MERGED→本地/远端清理)/planCleanup+executeCleanup | 5/8/14/31 |
 | `src/agent/step-runner.ts` | 373 | **pi SDK 唯一适配点**：StepSpec→AgentSession→事件流；证据交叉校验+恒真式审计+产物存在性+用量聚合 | 4/4a/16/17/24a |
 | `src/resources/` | 12 md | 方法论按状态注入 + preamble 常驻；缺失降级不崩溃 | 10 |
-| `src/router.ts` | 131 | 六出口路由（chat 放行、ops 运维直通：动词∧对象∧非问句形）+followUp 承接；附带 tier/豁免/标题生成；routerModel 小快模型穿插；分类会话精简装配（无工具/低推理）+ waive/tier 混合判定 + 问答优先偏置（buildRouterPrompt 导出供测试钉住） | 20/21/24/26 |
-| `src/config.ts` | 79 | `PI_CODING_AGENT_DIR=~/.genpi` + 三级配置合并（含 worktreeSetup/models.router）+ 凭证检测 | 9 |
+| `src/router.ts` | 188 | 六出口路由（chat 放行、ops 运维直通：动词∧对象∧非问句形）+followUp 承接；附带 tier/豁免/标题生成；routerModel 小快模型穿插；分类会话精简装配（无工具/低推理）+ waive/tier 混合判定 + 问答优先偏置（buildRouterPrompt 导出供测试钉住） | 20/21/24/26 |
+| `src/config.ts` | 178 | `PI_CODING_AGENT_DIR=~/.genpi` + 三级配置合并（含 worktreeSetup/models.router/gates 归一化）+ 凭证检测 | 9/32 |
 | `src/engine/bootstrap.ts` | 69 | 组合根：把 runner/ledger/resources/git/config 装配成 engine | — |
-| `src/tui/app.ts` | 546 | pi InteractiveMode 编排扩展：input 接管分流（同步返回不吊主循环）/进度桥/footer/session_start 幂等 | 15/18 |
+| `src/engine/queue.ts` | 82 | run 队列（v2.7 契约 33）：FIFO 持久化 .genpi/queue.json（原子写/损坏容错）；引擎不感知队列——路由是展示层职责 | 33 |
+| `src/stats.ts` | 161 | 台账统计（v2.7 契约 34）：纯读聚合（首验通过率/DEBUG 介入/门禁五类计数/budget 烧毁/墙钟时长/用量逆解析），人读 + --json 同一 report 单源 | 34 |
+| `src/tui/app.ts` | 978 | pi InteractiveMode 编排扩展：input 接管分流（同步返回不吊主循环）/进度桥/footer/session_start 幂等/run 队列编排（入队·终态接续·/genpi-queue） | 15/18/33 |
 | `src/tui/screens.ts` | 171 | 纯函数：欢迎语/路由说明/门禁块/步骤实时视图渲染/步末摘要（含用量） | 11 |
-| `src/cli.ts` | 182 | `genpi` 命令面：--resume/--demo-run/--selftest/clean/install… | — |
+| `src/cli.ts` | 427 | `genpi` 命令面：--resume/--demo-run/--selftest/runs/stats/clean/install… | 34 |
 | `src/ext-manager.ts` | 142 | 扩展独立管理：剥离 pi 继承(备份可回滚)+PackageManager | 17 |
 | `src/acp/acp.ts` | 115 | `genpi acp` 入口（v2.6）：数据根 → ndJsonStream(stdout, stdin) → 连接生命周期；生产只读 chat 会话工厂（钉工具白名单） | 29 |
 | `src/acp/agent.ts` | 193 | ACP 协议面：方法注册、sessionId→会话表、能力通告（仅 loadSession）、首帧延迟；只做协议↔编排翻译 | 29 |
-| `src/acp/conversation.ts` | 477 | 无头编排：相位机 + 输入分流（复用 tui/app.ts、router 纯函数）驱动同一 LoopEngine / 只读 chat 会话；回合挂到停点 | 29 |
+| `src/acp/conversation.ts` | 552 | 无头编排：相位机 + 输入分流（复用 tui/app.ts、router 纯函数）驱动同一 LoopEngine / 只读 chat 会话；回合挂到停点 | 29 |
 | `src/acp/mapper.ts` | 212 | 纯函数：引擎事件 / pi 事件 → SessionUpdate（yaml 结果块流式抑制、工具卡） | 29 |
 
 > deletion test 结论：LoopEngine 是 deep module（删了纪律散落 N 处）；StepRunner 是 adapter seam（删了 pi API 渗入引擎与测试）；TUI 层是薄桥（删了仍可 headless 跑）——三个"保留"的理由都值得背下来。
@@ -115,7 +117,7 @@
 ```bash
 # 源码开发
 npm install && npm run build && npm link
-npm test                     # 283 用例（引擎/路由（含 ops）/风险分级/证据强制/TUI 纯函数/E2E/扩展/ACP），全 mock 无需凭证（⑮ 为真实 SDK 事件形状钉子，无模型）
+npm test                     # 317 用例（引擎/路由（含 ops）/风险分级/门禁策略/证据强制/TUI 纯函数+队列分流/E2E/扩展/ACP/run 队列/台账统计/交互 P0-P1），全 mock 无需凭证（金丝雀为真实 SDK 事件形状钉子，无模型）
 npm run check:resources      # 方法论无项目耦合残留
 
 # 体验（无模型凭证也能看交互）
@@ -215,7 +217,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 
 1. **接管输入**：`pi.on("input")` 返回 `{action:"handled"}` → 纯函数 `routeUserInput()` 分流——**待答问题 > 门禁命令 > 挂起续跑 > 新循环(engine.start) > 运行中(steer)**；门禁命令解析 `parseGateCommand()`（a/c/r/p）。分流逻辑全部纯函数可测（tui.test）。`genpi/user` 回显用 pi 原生 `UserMessageComponent` 渲染——与真用户消息同款视觉（主题 userMessageBg 背景高亮，dark/light 内置主题均已设置），› 前缀区分回显与闲聊透传的原生渲染。**关键纪律（T37）**：input handler 必须同步返回——`engine.start` 后台驱动（`void + .catch`），绝不在 await 链上等引擎（否则 pi 主循环被首条 prompt 吊死，后续输入落入 pendingUserInputs 缓冲被静默吞掉——「问答答案被吞」的根因）；闲聊放行走 `sendUserMessage({deliverAs:"followUp"})` 程序化发送（streaming 期排队下一轮，Promise.resolve 桥接挂 catch 防 unhandled rejection）。
 2. **进度桥**：引擎 emit 的 EngineEvent → `sendMessage`(入聊天流)/`setWidget`(步骤实时尾随)/`setStatus`(footer 常显 `path·STATE`)。
-3. **会话启动钩子**：`session_start` 时 listRuns 找 active/gate/stopped → **仅提示不自动复活**（v1.7 用户主导：回"继续"才续跑；直接输新需求则旧 run 自动搁置）。
+3. **会话启动钩子**：`session_start` 时 listRuns 找 active/gate/stopped → **仅提示不自动复活**（v1.7 用户主导：回「继续 <runId>」续跑；活跃 run 期间新需求入队（契约 33），无活跃 run 则照常开新循环）。
 
 ### 5.7 配置与数据根（config.ts，契约 9）
 
@@ -247,7 +249,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 
 ---
 
-## 7. 测试地图（283 用例，全部无需真模型；另 smoke:e2e 真模型全循环冒烟、smoke:acp ACP 子进程冒烟（无凭证）——发布前必跑）
+## 7. 测试地图（317 用例，全部无需真模型；另 smoke:e2e 真模型全循环冒烟、smoke:acp ACP 子进程冒烟（无凭证）——发布前必跑）
 
 | 测试文件 | 覆盖 | 怎么 mock |
 | --- | --- | --- |
@@ -266,7 +268,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 
 ---
 
-## 8. 行为契约速查（以源码「契约 N」注释为准，27+1 条）
+## 8. 行为契约速查（以源码「契约 N」注释为准，34 条）
 
 | # | 一句话 | 实现锚点 |
 | --- | --- | --- |
@@ -301,6 +303,9 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 26 | 路由偏置（v2.3）：问答存疑选 chat（只读直答，答不了自动升级）；系统性调研/选型/仓外答案需联网/明确交付动词进工作路径；分类会话精简装配（无工具/低推理）；waive/tier 与启发式合并（OR / 只升不降） | router.ts buildRouterPrompt / routeRequest；router.test ㉓ + router.live 门 |
 | 28 | 输入拦截门（v2.5）：genpi 只接管 `source:"interactive"` 的用户手打输入；程序化投递（`sendUserMessage`，source:"extension"/"rpc"）一律放行给 pi 原生 agent 轮。pi 对所有来源派发 input 事件（1.7.0 首发实测，1.10.0 复核未变）——若照拦，chat 直答自反馈死循环（路由模型每轮真调、消息永不被回答、回显堆叠满屏，实测 36 轮/分钟）。附带进程安全层：bin 兜底 uncaught/unhandled 落盘 `~/.genpi/logs/crash-*.log`、终端模式恢复（崩溃后满屏乱码根因）、后代进程递归清理（LSP 链 ~900MB 孤儿堆积） | app.ts shouldInterceptInput + bin/genpi.mjs + src/safety.ts；tui.test ⑰⑱ + bin-safety.test ①-⑩ |
 | 29 | ACP 接入（v2.6）：stdio NDJSON 承载 ACP v1；只通告 loadSession；首帧延迟 ≥50ms；回合挂到停点；cancel=ESC；/genpi-stop、/genpi-log 同义；stdout 仅协议帧；连接关闭停 run（≤2s） | src/acp/* + cli acp 分支；acp-agent/acp-e2e/smoke:acp |
+| 32 | 门禁策略（v2.7）：`gates.design: always\|t2only\|never`（t2only=仅 T2 高风险人工审）、`gates.prd/mr: always\|never`（缺省全 always）；自动批准由引擎代码执行（`gate_auto` 落史 + run_notice 上屏），GATE_MR 自动批准走完整批准路径（推送/建 PR/批准即合并，#approveMr 与人工共用）；resume 不重开已配置自动批准的门禁；非法值/未知键警告后忽略不阻塞 | config.ts normalizeGates + paths.ts gateAutoReason + loop-engine #driveLoop/#approveMr；engine.test ㊲-㊶ + config.test ⑧-⑪ |
+| 33 | run 队列（v2.7）：运行/门禁期 `1-5 <需求>` 入队（前缀即意志——不再被当 steering 文本或 gate-hint 吞掉）；beginRun 路由完成遇活跃 run → 入队（路由快照随队，消费零路由成本），run 终态后 pumpQueue 串行接续（不自动搁置旧 run）；持久化 .genpi/queue.json（原子写/损坏容错），重开仅提示不自动跑；`/genpi-queue [drop <n>]`；单活跃锁不变（队列只推后开始时刻）；ACP 前端暂不消费（routeUserInput allowQueue=false 显式关闭，前缀输入维持 steering/gate-hint 旧行为） | engine/queue.ts RunQueue + tui/app.ts startWorkRun/pumpQueue/parseQueueCommand；queue.test ①-⑤ + tui.test ⑤⑥ |
+| 34 | 台账统计（v2.7）：`genpi stats [--json]` 纯读聚合——首验通过率（VERIFY 零失败即过）/DEBUG 介入次数/门禁开·批·打回·终止·自动/step_fail 总数与 budget 耗尽停 run/done 墙钟平均时长（含跨会话空闲，输出明示）/用量（fmtUsage 逆解析）；个别 run 历史损坏按空统计不致失败 | src/stats.ts computeStats/formatStats + cli.ts parseStatsArgs/statsCli；stats.test ①-⑨ |
 | 30 | ops 运维直通（v2.7）：合并 PR/分支、清理分支/worktree 类请求路由到 `ops`——不建 worktree/分支/PR、无门禁、工作目录=主仓；EXECUTE 态先只读核对再执行，删分支/worktree 前 ❓ 确认（需求已逐项指明对象可跳过）；修复/调研类关键词优先，问句形不进 ops；前缀 `5` 强制；无 git 降级 research | paths.ts ops + router OPS_* + loop-engine EXECUTE 指令 + resources/ops.md；router ㉔ + engine ㊻ + resources ⑤ |
 | 31 | 批准即合并（v2.7）：GATE_MR 批准且 genpi 自建 PR（mode=mr）→ `gh pr merge --rebase --match-head-commit <head>` → 确认 state=MERGED → 清 worktree/本地分支/远端分支；任何删除 MUST 在 MERGED 确认之后，合并失败零删除、不判 run 失败（merge_failed 落史 + run_warning 给 PR URL）；结果上屏（run_notice/run_warning）；门禁预览批准前告知后果 | worktree.mergeAndClean + engine decide + mrPreview 首行；worktree ⑫⑬ + engine ㊼ + acp-mapper ⑨ |
 
@@ -326,6 +331,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | v2.4（契约 27） | 产物节机器校验 | design/conclusion/prd 必需节缺任一不放行（正向白名单匹配，子串/围栏内不算） |
 | v2.5（自审 2026-12） | 乱码根因修复 | chat 路由自反馈死循环（契约 28：input 拦截门只认手打——T37 的「程序化发送不触发 input 事件」假设在 pi SDK 不成立（1.7.0 首发实测，1.10.0 复核未变））；进程安全层：崩溃日志落盘 ~/.genpi/logs、终端模式恢复、后代进程递归清理（LSP 链孤儿堆积） |
 | v2.6（契约 29） | ACP 接入 Zed | 同一引擎之上的 ACP v1 agent（`genpi acp`，stdio NDJSON）；引擎仅加事件变体（工具开始/结束），TUI 零改动 |
+| v2.7（契约 32/33/34） | 门禁策略·run 队列·台账统计·交互打磨 | 严格度可配置（gates：design 三档 / prd·mr 两档，自动批准仍由引擎代码执行——策略是机器策略不是提示词）；活跃 run 期间新需求入队串行接续（不再自动搁置旧 run）；`genpi stats` 把「纪律有值」从主张变成台账实测数字；交互 P0/P1：steering 回显、门禁第五动词 s=搁置、0 前缀剥除、GATE_MR 批准后果默认门禁块可见（T2/大变更分级标注）、多问 ❓ 合并编号一次作答、footer 相位微文案 |
 | v2.7（契约 30/31） | 运维直通 + 批准即合并 | ops 路径：合并/清理类请求主仓直接执行，不再白建 worktree/分支/PR（前缀 `5`）；GATE_MR 批准即 rebase 合并 → 确认 MERGED → 清 worktree/本地/远端分支，失败零删除不判 run 失败，「合并并清理」这句话消失 |
 
 > 演进主线：**强制力不断从"提示词/界面"下沉到"引擎代码"**，同时交互不断向"pi 原生习惯"收敛。

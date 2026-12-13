@@ -129,6 +129,55 @@ describe("config", () => {
   });
 });
 
+describe("gates 门禁策略（契约 32）", () => {
+  it("⑧ 项目配置 gates 归一化生效；缺省无 gates 字段", () => {
+    const home = mkd();
+    const project = mkd();
+    const cfg0 = resolveConfig(project, join(home, ".genpi"));
+    expect(cfg0.gates).toBeUndefined(); // 缺省：人工门禁现状不变
+    mkdirSync(join(project, ".genpi"), { recursive: true });
+    writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ gates: { design: "t2only", mr: "never" } }));
+    const cfg = resolveConfig(project, join(home, ".genpi"));
+    expect(cfg.gates).toEqual({ design: "t2only", mr: "never" });
+  });
+
+  it("⑨ 逐门禁键合并：用户级 < 项目级，不同键互补、同键项目胜", () => {
+    const home = mkd();
+    const project = mkd();
+    mkdirSync(join(home, ".genpi"), { recursive: true });
+    mkdirSync(join(project, ".genpi"), { recursive: true });
+    writeFileSync(join(home, ".genpi", "settings.json"), JSON.stringify({ gates: { design: "never", prd: "never" } }));
+    writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ gates: { design: "t2only" } }));
+    const cfg = resolveConfig(project, join(home, ".genpi"));
+    expect(cfg.gates).toEqual({ design: "t2only", prd: "never" });
+  });
+
+  it("⑩ 非法值/未知键/t2only 误用于 prd|mr：警告并忽略，其余键照常生效", () => {
+    const home = mkd();
+    const project = mkd();
+    mkdirSync(join(project, ".genpi"), { recursive: true });
+    writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ budget: 5, gates: { design: "xxx", prd: "t2only", foo: "never", mr: "never" } }));
+    const cfg = resolveConfig(project, join(home, ".genpi"));
+    expect(cfg.gates).toEqual({ mr: "never" }); // 非法项剔除，合法项保留
+    expect(cfg.budget).toBe(5); // gates 之外的配置不受影响
+    const text = cfg.warnings.join("\n");
+    expect(text).toContain("gates.design");
+    expect(text).toContain("gates.prd");
+    expect(text).toContain("gates.foo");
+    expect(text).not.toContain("gates.mr"); // 合法项不产生警告
+  });
+
+  it("⑪ gates 非对象（字符串/数组）：警告并整体忽略", () => {
+    const home = mkd();
+    const project = mkd();
+    mkdirSync(join(project, ".genpi"), { recursive: true });
+    writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ gates: "never" }));
+    const cfg = resolveConfig(project, join(home, ".genpi"));
+    expect(cfg.gates).toBeUndefined();
+    expect(cfg.warnings.join("\n")).toContain("gates 配置应为对象");
+  });
+});
+
 describe("resolveProjectRoot（子目录启动不再误判「无 git」，2026-12-06 审查）", () => {
   afterEach(() => {
     for (const d of dirs) rmSync(d, { recursive: true, force: true });

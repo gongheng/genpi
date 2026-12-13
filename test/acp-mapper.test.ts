@@ -117,7 +117,7 @@ describe("ACP mapper（纯映射）", () => {
     // 门禁：首次带 a/c/r/p 教学 + 行数元信息；gateTaught 后一行
     const g1 = mapEngineEvent({ type: "gate_opened", runId: "r", gate: "GATE_DESIGN", artifactPath: "20260101-feature-x/design.md" }, c);
     expect(g1.stop).toBe("gate");
-    expect(text(g1.updates[0])).toBe("⏸ GATE GATE_DESIGN · 审批对象: 20260101-feature-x/design.md（4 行）\n回复 a 批准 · c <修改意见> 要求修改 · r 终止 · p 预览内容");
+    expect(text(g1.updates[0])).toBe("⏸ GATE GATE_DESIGN · 审批对象: 20260101-feature-x/design.md（4 行）\n回复 a 批准 · c <修改意见> 要求修改 · r 终止 · s 搁置稍后 · p 预览内容");
     expect(c.gateTaught).toBe(false); // 由调用方置位
     c.gateTaught = true;
     const g2 = mapEngineEvent({ type: "gate_opened", runId: "r", gate: "GATE_MR", artifactPath: "MR 变更摘要", preview: "提交：\n- feat: x" }, c);

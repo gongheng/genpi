@@ -46,6 +46,7 @@ genpi                    # 打开聊天式 TUI，直接描述需求即可
 
 genpi --resume <runId>   # 从台账恢复中断的循环
 genpi runs                # 列出台账 run（可续跑在前；--active 只列可续跑）——runId 由此获取
+genpi stats [--json]      # 台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量
 genpi --demo-run         # 无模型演示模式
 ```
 
@@ -54,8 +55,11 @@ genpi --demo-run         # 无模型演示模式
 - **只读直答（v2.1 交互v3）**：直答会话（`0` 前缀 / 模型判 chat / 问句形粘性追问）工具集自动切为**只读**（read/grep/find/ls）——误入的工作意图做不了、不被无门禁做掉；模型判定需改代码时调用升级工具，聊天流提示以 `1/2/3/4` 前缀发起工作循环，对话背景自动带入 run。进入工作路径时工具集恢复全集。路由决策（含 chat）每条落 `.genpi/routing.jsonl`；问句形被误判 research 时路线行尾提示「可用 0 直答」。
 - **搁置 run 丢弃（v2.1）**：欢迎期 `/genpi-stop` 对搁置 run 为**真丢弃**（终态 rejected，⏸ 提示不再轮换）；运行中仍是可恢复搁置。
 - **风险分级与澄清豁免（v1.9）**：feature 路径随路由自动判 T0/T1/T2——微改动（T0）走短链，跳过澄清/设计/设计批准，仅 MR 一道门；高风险（T2：认证/加密/迁移/公共契约）设计强制含回滚预案节、审查加安全轴；需求已附验收标准/复现命令则豁免澄清直入设计，均落台账可查。
-- **未完循环用户主导（v1.7）**：打开 genpi 始终新鲜开始（`/new` 同样干净）；检测到未完成循环仅一行提示——回「继续」续跑、`/genpi-stop` 放弃（搁置 run 真丢弃）、直接输入新需求则旧循环自动搁置（台账保留）；`--resume <runId>` 可指定恢复。
-- **GATE 门禁（机器强制，聊天命令驱动）**：阶段完成时聊天流出现紧凑门禁块（审批对象 + 行数，不刷产物正文），回复 `a` 批准 / `c <修改意见>` 要求修改 / `r` 终止 / `p` 按需预览——必须打字+回车，不会误触；未决引擎不推进。Ctrl-C 按 pi 惯例双击退出，台账实时落盘。
+- **未完循环用户主导（v1.7）**：打开 genpi 始终新鲜开始（`/new` 同样干净）；检测到未完成循环仅一行提示——回「继续」续跑、`/genpi-stop` 放弃（搁置 run 真丢弃）、无活跃 run 时直接输入新需求照常开跑；`--resume <runId>` 可指定恢复。
+- **run 队列（v2.7 契约 33）**：run 进行中想再丢一个需求？运行/门禁期输入 `1-5 <需求>` 即**入队**（前缀=明确意志；无前缀文本仍是 steering）——当前 run 终态后自动串行接续，不自动搁置旧 run（成果与可续跑性不丢）。worktree 隔离互不干扰、单活跃锁不破（队列只把开始时刻推后）；路由结果随队快照，消费时零路由成本。`/genpi-queue` 查看、`/genpi-queue drop <序号>` 移除；持久化 `.genpi/queue.json`（进程重启不丢，重开仅提示不自动跑）。ACP 前端暂不消费队列（v2.7 仅 TUI）。
+- **台账统计（v2.7 契约 34）**：`genpi stats [--json]` 从台账聚合「纪律有值」的实测数字——首验通过率（VERIFY 零失败即过）/ DEBUG 诊断介入次数 / 门禁开·批·打回·终止·自动 / 失败步与 budget 耗尽停 run / done 平均时长（墙钟含跨会话空闲）/ token 用量。纯读 run.json + phase-history，零新写入口；个别 run 历史损坏按空统计不致失败。
+- **GATE 门禁（机器强制，聊天命令驱动）**：阶段完成时聊天流出现紧凑门禁块（审批对象 + 行数，不刷产物正文），回复 `a` 批准 / `c <修改意见>` 要求修改 / `r` 终止 / `s` 搁置稍后（run 转 stopped 可续）/ `p` 按需预览——必须打字+回车，不会误触；未决引擎不推进。GATE_MR 门禁块默认显示批准后果（推送 → 建 PR → 自动合并；T2/大变更追加风险标注）。Ctrl-C 按 pi 惯例双击退出，台账实时落盘。运行中插话有回显确认（↪ 已记录，下一步生效）；多问 ❓ 合并为编号清单可一次作答（逐行/分段按序对应）。
+- **门禁策略化（v2.7 契约 32）**：严格度本身可配置——`.genpi/config.json` `gates: {"design": "always|t2only|never", "prd": "always|never", "mr": "always|never"}`（缺省全 always）。t2only=仅 T2 高风险人工审设计；never=该门禁自动批准（落史 `gate_auto` + 上屏提示）。自动批准同样由**引擎代码**执行（GATE_MR 自动批准=完整批准路径：推送/建 PR/自动合并），「模型无权自我放行」不变量不破；`mr: "never"` 为高风险配置慎用。
 - **运维直通 ops（契约 30，v2.7）**：合并 PR/分支、清理分支/worktree 这类请求（「这个分支已合并就清理」「合并 PR #2」）自动路由到 `ops`——不建 worktree、分支、PR，在主仓直接执行，**无门禁**（CLARIFY 可豁免，需求已逐项指明对象时直入执行）。EXECUTE 态先只读核对事实（分支 / 工作树 / PR 状态）、列出将变更的引用与不可逆项，删分支 / worktree 类命令前以 ❓ 向你确认；承接上一轮时前轮的 worktree 即操作对象。修复 / 调研类关键词优先（「修复合并分支后的报错」仍是 bugfix），问句形不进 ops；前缀 `5 ` 强制。
 - **批准即合并（契约 31，v2.7）**：`GATE_MR` 批准后不再只到「推送 + 建 PR」——genpi 自己在 GitHub 上建成 PR（gh 可用且远端为 GitHub）即自动 `gh pr merge --rebase --match-head-commit <head>`，确认 state=MERGED 后清理 worktree、本地分支、远端分支，结果（含 PR URL）以 ℹ 上屏，不必再补一句「合并并清理」。合并失败（保护分支 / 冲突 / 鉴权）**零删除、不判 run 失败**——停在 PR 打开状态并给出 URL，worktree 与分支保留，合并后 `genpi clean` 可回收；门禁预览首行在批准前告知「批准 = 推送 → 建 PR → 自动合并 → 清理」。无 gh / 非 GitHub 远端 / `mrTarget: "none"` 仍止于推送 + compare URL。
 - **运行中插话**：任何时刻输入文字 = 对当前步骤的 steering（在下一步边界注入）；路由中输入入队不丢字（路由完成后注入）；回答 agent 追问也直接输入。
@@ -92,7 +96,7 @@ Agent Panel 新建线程、agent 选 `genpi`，直接描述需求即可。交互
 | 在 Zed 线程里 | 等价的 TUI 操作 |
 | --- | --- |
 | 直接输入需求 | 自动路由；`0/1/2/3/4/5 ` 前缀同样可强制（`0` 只读直答，不建 run；`5` 运维直通） |
-| 门禁块出现后回 `a` / `c <意见>` / `r` / `p` | 批准 / 要求修改 / 终止 / 预览 |
+| 门禁块出现后回 `a` / `c <意见>` / `r` / `s` / `p` | 批准 / 要求修改 / 终止 / 搁置稍后（可续跑）/ 预览 |
 | Stop 按钮 | `escape`：中断当前步骤（不扣预算，run 转 stopped，回「继续」续跑） |
 | `继续` | 续跑搁置/中断的 run |
 | `/genpi-stop`、`/genpi-log`（斜杠菜单） | 与 TUI 同义 |
@@ -102,13 +106,13 @@ Agent Panel 新建线程、agent 选 `genpi`，直接描述需求即可。交互
 
 **排障**：Zed 命令面板 `dev: open acp logs` 看协议帧；处理器异常落 `~/.genpi/logs/crash-*-acp.log`；终端手跑 `genpi acp` 会提示「应由 ACP 客户端拉起」并在 stderr 打印诊断。首次接入请跑一条真需求后核对 ACP 日志无非 JSON 行（stdout 纯度的自动化只覆盖无凭证路径）。
 
-**已知限制**：线程重开（Zed 重启后）只回放状态摘要（可续跑 run + 最近会话），不回放完整对话；Zed 自带 worktree 隔离的线程以 git 仓库根为项目根（嵌套 worktree 未验证）；不做工具权限卡与 diff 审查面板——门禁兜底，改动以 worktree + MR 呈现。
+**已知限制**：线程重开（Zed 重启后）只回放状态摘要（可续跑 run + 最近会话），不回放完整对话；Zed 自带 worktree 隔离的线程以 git 仓库根为项目根（嵌套 worktree 未验证）；不做工具权限卡与 diff 审查面板——门禁兜底，改动以 worktree + MR 呈现；run 队列暂不接入（运行/门禁期前缀输入维持 steering/hint 旧行为，队列由 TUI 消费，v2.7 契约 33）。
 
 ## 循环产物
 
 ```text
 <项目根>/.genpi/
-├── config.json              # 可选：mrTarget / branchPrefix / worktreeDir / worktreeSetup / budget / models（implementer/reviewer/router）
+├── config.json              # 可选：mrTarget / branchPrefix / worktreeDir / worktreeSetup / budget / models（implementer/reviewer/router）/ gates（契约 32 门禁策略）
 └── runs/<runId>/            # design.md · tasks.md · run.json · phase-history.jsonl
 ```
 
@@ -156,7 +160,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 隔离分支上实施，主工作树零
 ## 开发
 
 ```bash
-npm test            # 283 用例（引擎/路由（含 ops）/风险分级/证据强制+恒真式审计 v2/真实 SDK 事件形状与边界金丝雀/原子单活跃/台账原子写/清理防丢/上下文连续性/TUI 纯函数/E2E/扩展透传/ACP 映射·协议面·真传输 E2E）
+npm test            # 317 用例（引擎/路由（含 ops）/风险分级/门禁策略/证据强制+恒真式审计 v2/真实 SDK 事件形状与边界金丝雀/原子单活跃/台账原子写/清理防丢/上下文连续性/TUI 纯函数+队列分流/E2E/扩展透传/ACP 映射·协议面·真传输 E2E/run 队列/台账统计/交互 P0-P1）
 npm run smoke:acp   # ACP 子进程冒烟（无凭证）：握手/new/load/无凭证指引/stdout 每行皆 JSON-RPC
 npm run smoke:e2e   # 真模型 E2E 冒烟（发布前必跑）：T0 全循环+证据交叉校验+abort 语义，1-3 分钟
 npm run test:router:live   # 真模型路由判定门（发布前必跑，prepublishOnly 自动跑）：21 条偏置/边界/延迟/解析失败，~25 秒

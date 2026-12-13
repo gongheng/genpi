@@ -16,8 +16,49 @@ export interface ResolvedConfig {
   /** 步骤会话转录持久化（自审四遍）：缺省 true 沿用既有「供审计」承诺（每步一文件 ~/.genpi/sessions/，永不自动清理，需 genpi clean --sessions 回收）；
    *  false 则用内存会话——run.sessionIds 索引照常生成但无转录文件，审计靠台账（phase-history 已记证据/用量/问答），零磁盘增长 */
   persistStepSessions?: boolean;
+  /** 门禁策略（契约 32）：按门禁调严松——严格度本身是代码可配置策略，「机器强制」不变（自动批准同样由引擎代码执行，模型无权放行）。
+   *  缺省全部 always（现状不变）。mr=never 为高风险配置：GATE_MR 自动批准=推送+建 PR+自动合并，零人工门。 */
+  gates?: GatesConfig;
   /** 配置来源问题（解析失败被忽略的文件）：TUI/CLI 必须显式告知——静默用默认值曾让用户的 budget/models 全部失效而不知情（2026-12-06 审查） */
   warnings: string[];
+}
+
+export type GatePolicy = "always" | "t2only" | "never";
+
+/** 门禁策略配置（契约 32）：design 支持三级（t2only=仅 T2 高风险人工审）；prd/mr 只有人工/自动两档。
+ *  未知键与非法值警告后忽略（对齐既有「配置写错不再静默」精神），不阻塞其余配置。 */
+export interface GatesConfig {
+  design?: "always" | "t2only" | "never";
+  prd?: "always" | "never";
+  mr?: "always" | "never";
+}
+
+/** gates 归一化：非法/未知值警告并忽略，合法值收窄返回；空对象返回 undefined（不写入配置）。 */
+function normalizeGates(raw: unknown, source: string, warnings: string[]): GatesConfig {
+  const out: GatesConfig = {};
+  if (raw === undefined) return out;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    warnings.push(`gates 配置应为对象，已忽略：${source}`);
+    return out;
+  }
+  const o = raw as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : undefined);
+  const d = str(o.design);
+  if (d !== undefined) {
+    if (d === "always" || d === "t2only" || d === "never") out.design = d;
+    else warnings.push(`gates.design 值无效（${String(o.design)}）：可用 always / t2only / never，已忽略`);
+  }
+  for (const k of ["prd", "mr"] as const) {
+    const v = str(o[k]);
+    if (v === undefined) continue;
+    if (v === "always" || v === "never") out[k] = v;
+    else if (v === "t2only") warnings.push(`gates.${k} 不支持 t2only（风险分级仅 feature 路径生效）：可用 always / never，已忽略`);
+    else warnings.push(`gates.${k} 值无效（${String(o[k])}）：可用 always / never，已忽略`);
+  }
+  for (const k of Object.keys(o)) {
+    if (k !== "design" && k !== "prd" && k !== "mr") warnings.push(`gates.${k} 不是可配置门禁（design/prd/mr），已忽略`);
+  }
+  return out;
 }
 
 /** 设定 pi 数据根为 <home>/.genpi（经官方 PI_CODING_AGENT_DIR），返回 agentDir。 */
@@ -103,6 +144,11 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
     models: { ...(user.value.models as object), ...(project.value.models as object) } as ResolvedConfig["models"],
     ...(typeof merged.worktreeSetup === "string" && merged.worktreeSetup.trim() ? { worktreeSetup: merged.worktreeSetup.trim() } : {}),
     ...(typeof merged.persistStepSessions === "boolean" ? { persistStepSessions: merged.persistStepSessions } : {}),
+    ...(() => {
+      // 契约 32：逐门禁键合并（用户级 settings.json < 项目级 config.json），同一文件内非法值已警告忽略
+      const g = { ...normalizeGates(user.value.gates, join(agentDir, "settings.json"), warnings), ...normalizeGates(project.value.gates, join(projectRoot, ".genpi", "config.json"), warnings) };
+      return Object.keys(g).length > 0 ? { gates: g } : {};
+    })(),
     warnings,
   };
 }
