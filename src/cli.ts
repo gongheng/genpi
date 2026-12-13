@@ -1,4 +1,5 @@
 // genpi 入口：数据根独立 → 配置 → pi 扩展继承清理 → 凭证检查 → TUI；install/uninstall/list/update 顶层命令（对齐 pi 习惯）/--resume/--demo-run/--selftest/runs/clean
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -302,10 +303,13 @@ async function cleanCli(argv: string[], projectRoot: string, agentDir: string): 
   for (const w of config.warnings) console.error(w);
   const ledger = createFsLedger();
   const runs = await ledger.listRuns(projectRoot);
+  const branchExists = (branch: string): boolean =>
+    spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: projectRoot, encoding: "utf8" }).status === 0;
   const plan = planCleanup(runs, {
     worktreeDir: config.worktreeDir,
     branchPrefix: config.branchPrefix,
     existsCheck: (p) => existsSync(p),
+    branchExists, // 干跑与执行同口径：双不存在的 no-op 条目不再列出
   });
   if (plan.length === 0) {
     console.log("没有可清理的 worktree（终态 run 的隔离目录已清空或不存在）。");
@@ -313,7 +317,10 @@ async function cleanCli(argv: string[], projectRoot: string, agentDir: string): 
   }
   if (!force) {
     console.log(`可清理 ${plan.length} 个终态 run 的 worktree/分支（台账 .genpi/runs 保留）：`);
-    for (const e of plan) console.log(`  - ${e.runId} [${e.status}] ${e.worktree}${e.dirExists ? "" : "（目录已不存在，仅删分支）"}`);
+    for (const e of plan) {
+      const suffix = !e.dirExists && e.branchExists ? "（目录已不存在，仅删分支）" : e.dirExists && !e.branchExists ? "（分支已不存在，仅删 worktree 目录）" : "";
+      console.log(`  - ${e.runId} [${e.status}] ${e.worktree}${suffix}`);
+    }
     console.log("\n确认后执行：genpi clean --force（执行时未推送远端的分支会自动保留，防丢）");
     return 0;
   }

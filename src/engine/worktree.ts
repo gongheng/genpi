@@ -125,7 +125,7 @@ export function createGitOps(exec: ExecFn, opts: GitOpsOptions = {}): GitOps {
         return { ok: false, note: `合并命令已返回但 PR 状态为 ${view.out.trim() || "未知"}，未执行任何删除`, prUrl: o.prUrl };
       }
       // 本地清理复用 executeCleanup：已推送检查（branch -r --contains）在远端分支尚在时通过 → worktree remove（无 force，脏则既有策略兜底）→ branch -D → prune
-      const [local] = await executeCleanup(exec, projectRoot, [{ runId: o.runId, status: "done", worktree: worktreeDir, branch, dirExists: true }]);
+      const [local] = await executeCleanup(exec, projectRoot, [{ runId: o.runId, status: "done", worktree: worktreeDir, branch, dirExists: true, branchExists: true }]); // 分支刚被合并确认存在
       // 远端分支：失败 / 不存在只记 note 不判失败（仓库若开了 deleteBranchOnMerge 则已被平台删）
       const del = await exec(projectRoot, `git push origin --delete "${branch}"`);
       const remoteNote = del.code === 0 ? "远端分支已删" : `远端分支未删（可能已被平台删除）：${del.out.trim().slice(-80)}`;
@@ -179,22 +179,29 @@ export interface CleanupEntry {
   branch: string;
   /** worktree 目录现存（不存在则只剩分支可删） */
   dirExists: boolean;
+  /** 分支现存（不存在则只剩 worktree 目录可删；双不存在 = 无残留，干跑不列） */
+  branchExists: boolean;
 }
 
 /** 干跑计划：终态（done/rejected/stopped）且带 worktree 的 run 才入列。纯函数（existsCheck 注入可测）。 */
 export function planCleanup(
   runs: { id: string; status: string; worktree?: string }[],
-  opts: { worktreeDir: string; branchPrefix: string; existsCheck: (p: string) => boolean },
+  opts: { worktreeDir: string; branchPrefix: string; existsCheck: (p: string) => boolean; branchExists?: (branch: string) => boolean },
 ): CleanupEntry[] {
   return runs.flatMap((r) => {
     const finished = r.status === "done" || r.status === "rejected" || r.status === "stopped";
     if (!finished || !r.worktree) return [];
+    // 交互修正：目录与分支都已不存在 = 无残留——干跑不再列 no-op 条目误导使用者（曾把「仅删分支」列给一批分支早没了的 run）
+    const dirExists = opts.existsCheck(r.worktree);
+    const branchExists = opts.branchExists ? opts.branchExists(`${opts.branchPrefix}${r.id}`) : true;
+    if (!dirExists && !branchExists) return [];
     return [{
       runId: r.id,
       status: r.status,
       worktree: r.worktree,
       branch: `${opts.branchPrefix}${r.id}`,
-      dirExists: opts.existsCheck(r.worktree),
+      dirExists,
+      branchExists,
     }];
   });
 }

@@ -128,10 +128,28 @@ describe("worktree + MR", () => {
       { id: "20260101-1400-research-e", status: "done" }, // 无 worktree
     ];
     const plan = planCleanup(runs, { worktreeDir: ".worktrees/", branchPrefix: "feature/", existsCheck: (p) => p !== "/w/b" });
+    expect(plan.every((e) => e.branchExists)).toBe(true); // 未注入 branchExists：缺省不过滤（既有行为不变）
     expect(plan.map((e) => e.runId)).toEqual(["20260101-1000-feature-a", "20260101-1100-feature-b", "20260101-1200-feature-c"]);
     expect(plan[0]?.branch).toBe("feature/20260101-1000-feature-a");
     expect(plan[0]?.dirExists).toBe(true);
     expect(plan[1]?.dirExists).toBe(false); // 目录已不存在→仅删分支
+  });
+
+  it("⑤b planCleanup branchExists：双不存在整条跳过（干跑不再列 no-op）；单侧存在各自标注", () => {
+    const runs = [
+      { id: "a", status: "done", worktree: "/w/a" },
+      { id: "b", status: "done", worktree: "/w/b" },
+      { id: "c", status: "done", worktree: "/w/c" },
+    ];
+    const plan = planCleanup(runs, {
+      worktreeDir: ".worktrees/",
+      branchPrefix: "feature/",
+      existsCheck: (p) => p === "/w/c", // a、b 目录已不存在
+      branchExists: (br) => br === "feature/a", // 仅 a 分支还在
+    });
+    expect(plan.map((e) => e.runId)).toEqual(["a", "c"]); // b 双不存在：整条跳过（曾误导列「仅删分支」）
+    expect(plan[0]).toMatchObject({ dirExists: false, branchExists: true }); // 仅删分支
+    expect(plan[1]).toMatchObject({ dirExists: true, branchExists: false }); // 仅删 worktree 目录
   });
 
   it("⑥ T38/C5 executeCleanup：remove→branch -D→prune；失败降级 --force；单条失败不阻断", async () => {
@@ -144,8 +162,8 @@ describe("worktree + MR", () => {
       return { code: 0, out: "" };
     };
     const results = await executeCleanup(exec, "/proj", [
-      { runId: "a", status: "done", worktree: "/w/a", branch: "feature/a", dirExists: true },
-      { runId: "x", status: "done", worktree: "/w/x", branch: "/w/x-br", dirExists: false },
+      { runId: "a", status: "done", worktree: "/w/a", branch: "feature/a", dirExists: true, branchExists: true },
+      { runId: "x", status: "done", worktree: "/w/x", branch: "/w/x-br", dirExists: false, branchExists: true },
     ]);
     expect(cmds.some((c) => c.includes("worktree remove --force"))).toBe(true);
     expect(cmds.some((c) => c.includes("git worktree prune"))).toBe(true);
@@ -163,8 +181,8 @@ describe("worktree + MR", () => {
       return { code: 0, out: "" };
     };
     const results = await executeCleanup(exec, "/proj", [
-      { runId: "a", status: "stopped", worktree: "/w/a", branch: "feature/a", dirExists: true },
-      { runId: "b", status: "done", worktree: "/w/b", branch: "feature/b", dirExists: false },
+      { runId: "a", status: "stopped", worktree: "/w/a", branch: "feature/a", dirExists: true, branchExists: true },
+      { runId: "b", status: "done", worktree: "/w/b", branch: "feature/b", dirExists: false, branchExists: true },
     ]);
     expect(results.every((r) => !r.ok)).toBe(true); // 两条均保留（需人工确认）
     expect(results[0]?.note).toContain("防丢保留");
@@ -260,8 +278,8 @@ describe("worktree + MR", () => {
       return { code: 0, out: "" };
     };
     const results = await executeCleanup(exec, "/proj", [
-      { runId: "a", status: "done", worktree: "/w/a", branch: "feature/a", dirExists: true },
-      { runId: "b", status: "done", worktree: "/w/b", branch: "feature/b", dirExists: false },
+      { runId: "a", status: "done", worktree: "/w/a", branch: "feature/a", dirExists: true, branchExists: true },
+      { runId: "b", status: "done", worktree: "/w/b", branch: "feature/b", dirExists: false, branchExists: true },
     ]);
     expect(results[0]?.ok).toBe(true); // worktree 清掉即成功
     expect(results[0]?.note).toContain("分支已不存在");
