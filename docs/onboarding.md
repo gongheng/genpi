@@ -299,7 +299,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 25 | PLAN 产物机器校验：tasks.md 含 `- [ ]` 行才放行（缺则 fail 携原因注入重试）；IMPLEMENT 入口三态——零可解析 ≠ 全部勾完，皆无 checkbox 行先重写再逐任务（有界） | engine #runPlan/#repairTasksFormat + tasks.hasCheckboxTasks |
 | 27 | 产物节校验（v2.4）：design.md（动机与范围/技术方案/行为契约，T2 加回滚预案）、conclusion.md（结论/依据/引用清单）、prd.md（五节）必需节为 `##`~`######` 标题，缺任一不放行——fail 携精确原因注入重试 + run_warning；节名**正向白名单**（短名严格相等、全称容尾注；子串/粗体行/H1/围栏内 `# 注释` 不算）；文件不存在不判（产物非空归 step-runner）；按 tier 分级（T0 短链不经 DESIGN） | engine #runArtifactState + artifacts.missingSections/sectionHeadings；artifacts.test ①-⑨ |
 | 26 | 路由偏置（v2.3）：问答存疑选 chat（只读直答，答不了自动升级）；系统性调研/选型/仓外答案需联网/明确交付动词进工作路径；分类会话精简装配（无工具/低推理）；waive/tier 与启发式合并（OR / 只升不降） | router.ts buildRouterPrompt / routeRequest；router.test ㉓ + router.live 门 |
-| 28 | 输入拦截门（v2.5）：genpi 只接管 `source:"interactive"` 的用户手打输入；程序化投递（`sendUserMessage`，source:"extension"/"rpc"）一律放行给 pi 原生 agent 轮。pi 1.7.0 对所有来源派发 input 事件——若照拦，chat 直答自反馈死循环（路由模型每轮真调、消息永不被回答、回显堆叠满屏，实测 36 轮/分钟）。附带进程安全层：bin 兜底 uncaught/unhandled 落盘 `~/.genpi/logs/crash-*.log`、终端模式恢复（崩溃后满屏乱码根因）、后代进程递归清理（LSP 链 ~900MB 孤儿堆积） | app.ts shouldInterceptInput + bin/genpi.mjs + src/safety.ts；tui.test ⑰⑱ + bin-safety.test ①-⑩ |
+| 28 | 输入拦截门（v2.5）：genpi 只接管 `source:"interactive"` 的用户手打输入；程序化投递（`sendUserMessage`，source:"extension"/"rpc"）一律放行给 pi 原生 agent 轮。pi 对所有来源派发 input 事件（1.7.0 首发实测，1.10.0 复核未变）——若照拦，chat 直答自反馈死循环（路由模型每轮真调、消息永不被回答、回显堆叠满屏，实测 36 轮/分钟）。附带进程安全层：bin 兜底 uncaught/unhandled 落盘 `~/.genpi/logs/crash-*.log`、终端模式恢复（崩溃后满屏乱码根因）、后代进程递归清理（LSP 链 ~900MB 孤儿堆积） | app.ts shouldInterceptInput + bin/genpi.mjs + src/safety.ts；tui.test ⑰⑱ + bin-safety.test ①-⑩ |
 | 29 | ACP 接入（v2.6）：stdio NDJSON 承载 ACP v1；只通告 loadSession；首帧延迟 ≥50ms；回合挂到停点；cancel=ESC；/genpi-stop、/genpi-log 同义；stdout 仅协议帧；连接关闭停 run（≤2s） | src/acp/* + cli acp 分支；acp-agent/acp-e2e/smoke:acp |
 | 30 | ops 运维直通（v2.7）：合并 PR/分支、清理分支/worktree 类请求路由到 `ops`——不建 worktree/分支/PR、无门禁、工作目录=主仓；EXECUTE 态先只读核对再执行，删分支/worktree 前 ❓ 确认（需求已逐项指明对象可跳过）；修复/调研类关键词优先，问句形不进 ops；前缀 `5` 强制；无 git 降级 research | paths.ts ops + router OPS_* + loop-engine EXECUTE 指令 + resources/ops.md；router ㉔ + engine ㊻ + resources ⑤ |
 | 31 | 批准即合并（v2.7）：GATE_MR 批准且 genpi 自建 PR（mode=mr）→ `gh pr merge --rebase --match-head-commit <head>` → 确认 state=MERGED → 清 worktree/本地分支/远端分支；任何删除 MUST 在 MERGED 确认之后，合并失败零删除、不判 run 失败（merge_failed 落史 + run_warning 给 PR URL）；结果上屏（run_notice/run_warning）；门禁预览批准前告知后果 | worktree.mergeAndClean + engine decide + mrPreview 首行；worktree ⑫⑬ + engine ㊼ + acp-mapper ⑨ |
@@ -324,7 +324,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | v1.10（T37/T38） | 证据强制补全 + 工程化 | Q&A 答案被吞修复（T37：input handler 同步返回，不吊 pi 主循环）；八项：恒真式审计+pinned 验收（A1）/产物存在性（A2）/budget 连续语义（B3）/worktreeSetup 引导（C4）/genpi clean（C5）/用量记账（D6）/resume 重建承接（E7）/models.router（F8）；SDK 1.4→1.5.2；文档精简为单一 onboarding |
 
 | v2.4（契约 27） | 产物节机器校验 | design/conclusion/prd 必需节缺任一不放行（正向白名单匹配，子串/围栏内不算） |
-| v2.5（自审 2026-12） | 乱码根因修复 | chat 路由自反馈死循环（契约 28：input 拦截门只认手打——T37 的「程序化发送不触发 input 事件」假设在 SDK 1.7.0 不成立）；进程安全层：崩溃日志落盘 ~/.genpi/logs、终端模式恢复、后代进程递归清理（LSP 链孤儿堆积） |
+| v2.5（自审 2026-12） | 乱码根因修复 | chat 路由自反馈死循环（契约 28：input 拦截门只认手打——T37 的「程序化发送不触发 input 事件」假设在 pi SDK 不成立（1.7.0 首发实测，1.10.0 复核未变））；进程安全层：崩溃日志落盘 ~/.genpi/logs、终端模式恢复、后代进程递归清理（LSP 链孤儿堆积） |
 | v2.6（契约 29） | ACP 接入 Zed | 同一引擎之上的 ACP v1 agent（`genpi acp`，stdio NDJSON）；引擎仅加事件变体（工具开始/结束），TUI 零改动 |
 | v2.7（契约 30/31） | 运维直通 + 批准即合并 | ops 路径：合并/清理类请求主仓直接执行，不再白建 worktree/分支/PR（前缀 `5`）；GATE_MR 批准即 rebase 合并 → 确认 MERGED → 清 worktree/本地/远端分支，失败零删除不判 run 失败，「合并并清理」这句话消失 |
 

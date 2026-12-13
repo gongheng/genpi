@@ -132,16 +132,17 @@ describe("SDK 金丝雀（真实 SDK、无模型——升级 pi 后此文件红�
       const sid = session.sessionManager.getSessionId();
       expect(sid).toMatch(/^[0-9a-f-]{36}$/i); // UUID 形状
       const sessionsRoot = join(agentDir, "sessions");
-      // 目录编码与 genpi 规则一致（否则 clean --sessions 找不到文件）
-      const dirName = readdirSync(sessionsRoot).find((n) => /^--.*--$/.test(n));
-      expect(dirName).toBe(encodeCwd(cwd));
-      // pi 只在有 entry 时才写文件（_persist），无 prompt 不落盘——显式 appendMessage 触发持久化，
+      // pi 1.8.0 起 create 不再预建会话目录——首个 entry 落盘（_persist）时才 mkdir（目录编码/文件命名不变，
+      // 懒建目录不影响 clean --sessions：审计索引扫的是落盘文件）。显式 appendMessage 触发持久化，
       // 再验证真实文件名 = <ts>_<sessionId>.jsonl（审计索引锚点：planSessionCleanup 的正则 /_<36hex>.jsonl$/）
       session.sessionManager.appendMessage({ role: "user", content: "canary", timestamp: Date.now() } as never);
       const file = session.sessionManager.getSessionFile();
       expect(file).toBeDefined();
       expect(file!.split("/").pop()).toMatch(/^[0-9T:.-]+Z_[0-9a-f-]{36}\.jsonl$/i);
       expect(file!.endsWith(`_${sid}.jsonl`)).toBe(true);
+      // 目录编码与 genpi 规则一致（否则 clean --sessions 找不到文件）——落盘后目录才存在
+      const dirName = readdirSync(sessionsRoot).find((n) => /^--.*--$/.test(n));
+      expect(dirName).toBe(encodeCwd(cwd));
       await session.dispose();
       expect(existsSync(file!)).toBe(true); // 真落盘
       expect(readdirSync(join(sessionsRoot, dirName!)).some((f) => f === file!.split("/").pop())).toBe(true);

@@ -48,7 +48,7 @@ export type InputPhase = "idle" | "routing" | "run" | "gate" | "awaiting-answer"
  * 新版 iTerm 等终端 ESC 完全死键（不中断也无提示的根因）；ctrl+ESC 等修饰组合不误判。
  */
 /** input 事件拦截门（纯函数，测试面）：genpi 只接管用户手打（source: "interactive"）。
- * pi 1.7.0 的 prompt() 对所有来源派发 input 事件——程序化 sendUserMessage（source: "extension"）若也被拦截，
+ * pi 的 prompt() 对所有来源派发 input 事件（1.7.0 首发实测，1.10.0 复核未变）——程序化 sendUserMessage（source: "extension"）若也被拦截，
  * chat 直答会自反馈死循环（beginRun→路由 chat→sendUserMessage→pi 抛回 input→再路由→…路由模型每轮真调，
  * 消息永不被回答，回显堆叠满屏。契约 28）。其余 source（prompt/skill/sdk 等）同为程序化，一律放行。 */
 export function shouldInterceptInput(source: string | undefined): boolean {
@@ -56,7 +56,7 @@ export function shouldInterceptInput(source: string | undefined): boolean {
 }
 
 /**
- * TUI 运行环境缺省（纯函数，env 可注入）：genpi 内嵌自己的 pi，pi 1.7.0 启动期的
+ * TUI 运行环境缺省（纯函数，env 可注入）：genpi 内嵌自己的 pi，pi 启动期的
  * 「New version … is available. Run pi update」对 genpi 无效（pi update 更新的是独立 pi），
  * 关闭其版本检查；用户显式设置优先（2026-12-06 审查）。
  */
@@ -661,7 +661,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       })();
     });
     pi.on("input", (event, ctx) => {
-      // 乱码/满屏根因修复（契约 28）：pi 1.7.0 的 prompt() 对所有来源都派发 input 事件（_preparePrompt →
+      // 乱码/满屏根因修复（契约 28）：pi 的 prompt() 对所有来源都派发 input 事件（1.10.0 复核未变；_preparePrompt →
       // _runInputHandlers → emitInput，程序化 sendUserMessage 的 source 为 "extension"）。T37 的
       // 「程序化发送不触发 input 事件」假设不成立——本 handler 若照拦，chat 直答会自反馈死循环：
       // beginRun → 路由 chat → sendUserMessage(route.text) → pi 把消息抛回这里 → 再路由 → 再发送…
