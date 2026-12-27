@@ -80,6 +80,10 @@ genpi --demo-run         # 无模型演示模式
 - **防死循环加固（2026-12-27 审查）**：机器自驱循环全部有界之上，给四个残余无界点加保险——①门禁打回软上限：同一门禁 `request_changes` 超 `gateChangeBudget`（缺省 3，配置写错警告回默认）转 stopped 可续，轮次随门禁块与 footer 可见（「已打回 N/3」），approve/reject/搁置不受限；②链漂移防回卷：`currentState` 漂出当前 tier 链（tier 变化/版本升级/手工编辑）不再静默回卷 `chain[0]` 整链重跑，转 stopped 落史 `chain_miss`；③队列失败重投：队列项启动失败放回队首防饿死，连续 2 次失败即移除（防「取出→失败→放回」变新死循环）；④引导失败计数：`worktreeSetup` 连续失败 ≥3 次 resume 上屏强提醒（成功即清零，不夺走续跑出路）。
 - **无 git 目录**：feature/bugfix/ops 自动降级为 research 并说明原因（代码路径需要隔离分支；ops 需要 git 仓库）。
 
+## 节点化能力（角色化 / CRITIC / 单点直跑）
+
+模型按节点角色配置（各司其职）、设计评审 agent 自动把关（`gates.design: "critic"`）、单节点独立直跑/注册调度（`genpi node` / `genpi acp --node`）——详见 **[docs/nodes.md](docs/nodes.md)**。
+
 ## 在 Zed 中使用（ACP）
 
 `genpi acp` 是同一套引擎之上的 **ACP v1 agent（stdio NDJSON）**：Zed Agent Panel 的线程直接驱动 genpi 循环——路由、门禁、worktree、MR 与 TUI 完全同一套（台账同构，TUI 可接着「继续」）。

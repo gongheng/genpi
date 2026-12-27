@@ -1,0 +1,145 @@
+# 节点化能力使用指南（契约 16 扩展 / 35 / 36）
+
+> 一句话：genpi 的每个流程节点（CLARIFY/DESIGN/PLAN/IMPLEMENT/REVIEW/VERIFY/CRITIC…）可以各配专属模型、
+> 由 agent 互相制衡替代层层人工门禁，还能单独拎出来当一个独立 agent 用（CLI 或 ACP）。
+> 完整纪律链（门禁/台账/预算/续跑）始终是默认形态，以下能力全部是**增量**，不配置即原行为。
+
+## 三种形态总览
+
+| 形态 | 怎么进入 | 人出现在哪 | 适用 |
+| --- | --- | --- | --- |
+| ① 完整循环（默认） | `genpi` 直接用 | DESIGN/PRD/MR 三道门（按策略） | 要完整纪律与可续跑 |
+| ② 自治循环 | 配 `gates.design: "critic"` 等 | 仅 GATE_MR 一次（T2 设计仍人审） | 日常开发少打扰 |
+| ③ 单点直跑 | `genpi node <STATE>` 或 `genpi acp --node <STATE>` | 永不 | 只要某项专职能力 / 外部管理器调度 |
+
+---
+
+## 形态②：自治循环（推荐日常）
+
+目标项目 `.genpi/config.json`：
+
+```json
+{
+  "models": {
+    "clarifier":  "prov/轻模型",
+    "designer":   "prov/中模型",
+    "planner":    "prov/轻模型",
+    "implementer": "prov/强编码模型",
+    "reviewer":   "另一家/审查模型",
+    "verifier":   "prov/轻模型"
+  },
+  "gates": { "design": "critic", "prd": "never" }
+}
+```
+
+要点：
+
+- **models 按节点角色**（契约 16 扩展）：状态 → 角色映射固定（见下表），未配置的角色跟随 TUI `/model` 当前选择。
+  实现与审查建议配**不同源模型**——异构制衡才真有效。
+- **gates.design 四档**（契约 32/35）：
+  - `always`（缺省）：设计门人工审；
+  - `t2only`：仅 T2 高风险（认证/加密/迁移/公共契约）人审设计；
+  - `critic`：CRITIC 评审 agent 通过即自动批准（`gate_auto` 落史）；**T2 仍人审**；
+  - `never`：直接自动批准（评审仍会跑，但不再拦）。
+  - `gates.prd` / `gates.mr`：`always | never` 两档。`mr: never` = 自动推送+合并，高风险慎用。
+
+### 状态 → 角色映射（paths.roleFor）
+
+| 状态 | 角色 | 建议配型 |
+| --- | --- | --- |
+| CLARIFY | `clarifier` | 轻/快模型 |
+| DESIGN | `designer` | 中档模型 |
+| CRITIC | `reviewer` | **异构**审查模型 |
+| PLAN | `planner` | 轻/快模型 |
+| IMPLEMENT / FIX | `implementer` | 强编码模型 |
+| REVIEW | `reviewer` | **异构**审查模型 |
+| VERIFY | `verifier` | 轻/快模型 |
+| 其余（RESEARCH/PRD/DEBUG/EXECUTE…） | 回落全局默认 | — |
+
+### CRITIC 评审的工作方式（契约 35）
+
+feature 链在 DESIGN 之后固定经过 CRITIC（t0 短链/bugfix 除外）：
+
+1. `reviewer` 角色的独立会话读 `design.md` + 需求原话，产出 `critic.md`：
+   - `## 覆盖矩阵`：需求要点 ↔ 设计对应，逐条判定；
+   - `## 阻断项`：「不解决就不能进计划」的问题，每项一行 `- [ ] 描述`（引擎机器解析该格式）。
+2. **有未勾选阻断项 → 引擎自动打回 DESIGN**，阻断清单原文注入重试指令（模型不再盲改）；
+   打回受 `gateChangeBudget`（缺省 3）上限，超限转 stopped 可 `--resume`。
+3. 无阻断项 → 放行到 GATE_DESIGN；`gates.design: "critic"` 时引擎自动批准（T2 仍开门人审，门禁块含「critic 已通过」）。
+4. 放行决定始终由**引擎代码按配置策略**执行——模型无权自我放行的不变量不破。
+
+过程可查：`genpi log`（`critic_done` / `critic_blocked` / `gate_auto` 逐条落史）；台账里每步用量照常记录。
+
+---
+
+## 形态③：单点直跑
+
+### CLI：`genpi node`
+
+```bash
+genpi node REVIEW                          # 审查当前目录 git 未提交变更（无需需求文本）
+genpi node DESIGN "给导出加 CSV 格式"       # 需求 → design.md（当前目录）
+genpi node DESIGN "..." --strict --out /tmp/稿  # --strict 开产物节校验（缺节 exit 3）
+genpi node PLAN  --in ./design.md          # 设计 → tasks.md（--in 指向设计所在目录或文件）
+genpi node CRITIC --in ./design.md         # 评审设计 → critic.md
+genpi node RESEARCH "缓存方案选型"          # → conclusion.md
+genpi node CLARIFY "需求原话"               # → 澄清问题清单
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `--in <路径>` | 输入：PLAN/CRITIC 必填（design.md 所在目录或文件）；REVIEW 可指待审路径 |
+| `--out <目录>` | 产物目录，缺省当前目录；不存在自动创建 |
+| `--cd <目录>` | 工具执行目录，缺省当前目录 |
+| `--strict` | 产物契约校验（PLAN=tasks.md 格式；DESIGN/CRITIC/RESEARCH=必需节） |
+
+- 可直跑节点仅六个：`CLARIFY / DESIGN / PLAN / REVIEW / RESEARCH / CRITIC`（文档进/文档出自包含）。
+  **IMPLEMENT / VERIFY / GATE_MR 不开放**——它们的价值来自 worktree 隔离、pinned 验收命令、证据交叉、门禁这套链条，拎出来即退化成普通编码 agent。
+- 退出码：`0` 成功 / `1` 步骤失败 / `2` 用法错误 / `3` 产物缺陷。
+- 保留的校验：证据交叉、产物存在性（step-runner 层）照常生效；丢的是台账/门禁/预算/续跑——换来零打扰。
+- 单节点与完整循环共用同一条执行面：角色模型选型、方法论提示词、工具集完全一致，各司其职不打折。
+
+### ACP：`genpi acp --node <STATE>`
+
+把节点注册成独立 ACP agent（Zed Agent Panel / ORCA 等外部管理器调度）。**每个输入执行一次该节点**，流式输出（文本增量 + 工具调用），结束带摘要与用量；会话取消即中止当前步骤。
+
+Zed `settings.json`（command 用 `which genpi` 的绝对路径）：
+
+```json
+{
+  "agent_servers": {
+    "genpi-review": { "command": "/opt/homebrew/bin/genpi", "args": ["acp", "--node", "REVIEW"] },
+    "genpi-design": { "command": "/opt/homebrew/bin/genpi", "args": ["acp", "--node", "DESIGN"] }
+  }
+}
+```
+
+- PLAN/CRITIC 模式下，线程工作目录须已有 `design.md`（缺则提示、不起模型调用）；
+- `genpi acp` 不带 `--node` = 原有完整循环 agent（路由/门禁/台账，README「在 Zed 中使用」）；
+- 不要在终端里直接跑 `genpi acp`——它经 stdio 说协议，终端里只会挂起等待。
+
+---
+
+## 与外部管理器的分层（ORCA 类）
+
+```
+ORCA / 任意管理器：多票并行托管（每票一个 worktree + 一个完整 genpi run，或若干 genpi node agent）
+  └─ genpi 引擎：单 run 状态机 + 门禁 + 证据校验（纪律层，代码强制）
+       └─ 各节点：专属角色模型 + 方法论 + 工具集（可被形态③单独调度）
+```
+
+## FAQ
+
+- **不配置任何新东西会变吗？** 不会。models/gates 全缺省 = 原行为逐字节一致。
+- **评审太松/太紧？** 调整 `src/resources/critic.md`（审查标准即方法论措辞），或改 `gateChangeBudget` 上限。
+- **想看评审挡下了什么？** `genpi log` 搜 `critic_blocked`；`critic.md` 在 run 目录里可全文读。
+- ** Costs？** 每步用量照常落台账（`genpi stats` / phase-history）；CRITIC 多一次模型调用，换来少一道人工等待。
+- **首次真跑建议**：拿一个不重要的小需求，用形态②配置完整跑一轮，重点看 CRITIC 阻断项是否在点上（`genpi log`），再决定是否长期开启。
+
+## 契约与文件索引
+
+| 能力 | 契约 | 核心文件 |
+| --- | --- | --- |
+| 节点角色化 | 16 扩展 | `src/engine/paths.ts`（roleFor）· `src/config.ts`（models）· `src/agent/step-runner.ts`（选型链） |
+| CRITIC 设计评审 | 35 | `src/engine/paths.ts`（链/策略）· `src/engine/artifacts.ts`（裁决解析）· `src/resources/critic.md` |
+| 节点出口 | 36 | `src/engine/node.ts`（CLI 核心）· `src/acp/node-session.ts`（ACP 会话面） |
