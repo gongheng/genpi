@@ -242,6 +242,19 @@ describe("router", () => {
     expect(pr).not.toContain("followup");
     expect(buildRouterPrompt("接着上面做", "调研登录方案")).toContain("六行");
   });
+
+  it("㉕ chore 降级路由（20261227-1414 实测：前缀 feature「升级 pi 依赖至」走 t1 全链 2h）：关键词命中→t0；t2 风险词拦住；前缀路径同样降级；模型 t1 不抬回", async () => {
+    expect(heuristicRoute("升级依赖到最新版").tier).toBe("t0");
+    expect(heuristicRoute("bump-pi 到 1.12.0").tier).toBe("t0");
+    expect(heuristicRoute("升级 SDK 并锁步").tier).toBe("t0");
+    expect(heuristicRoute("升级认证模块的依赖").tier).toBe("t2"); // T2 优先：风险词拦住 chore 降级
+    expect(heuristicRoute("升级用户体系").tier).toBe("t1"); // 升级≠chore：无依赖/SDK 词不误伤
+    const as = (tier: "t0" | "t1" | "t2") => async () => ({ path: "feature" as const, tier, waive: false, title: "t", reason: "r", by: "model" as const });
+    expect((await routeRequest("升级 pi 依赖至 1.12.0", as("t1"))).tier).toBe("t0"); // chore 确定性证据：模型 t1 不抬回
+    expect((await routeRequest("升级依赖（含数据迁移脚本）", as("t1"))).tier).toBe("t2"); // t2 风险词仍就高
+    expect((await routeRequest("1 升级 pi 依赖至")).tier).toBe("t0"); // 前缀路径同样降级（本次实测痛点）
+    expect((await routeRequest("1 给登录接口加 JWT 鉴权")).tier).toBe("t1"); // 非 chore 前缀行为不变（⑳ 既有钉不变）
+  });
 });
 
 describe("贴报错直达修复（契约 39）", () => {

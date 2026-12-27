@@ -25,6 +25,10 @@ const OPS_OBJ = /分支|branch|worktree|工作树|\bPR\b|#\d+/i;
 const OPS_QUESTION = /[?？]$|^(什么|怎么|为什么|为何|如何|哪个|哪些|谁|啥|几|多少|是不是|有没有|能不能|可不可以|请问)/;
 const T0_KW = /补(一|两)?个?(测试|用例)|改.{0,4}(文案|错别字|注释)|(文案|错别字)有?(错|要改)|typo|小改一?点?/i;
 const T2_KW = /认证|鉴权|加密|数据迁移|公共契约|安全审查|影响\s*(3|三)\s*个?(以上)?模块/i;
+/** chore 类请求（20261227-1414 实测痛点：前缀 feature「升级 pi 依赖至」走 t1 全链 2h）：依赖升级/bump/锁步等纯机械改动。
+ *  关键词是确定性证据（同 WAIVE_KW 的 OR 语义，模型不得否决）；命中且无 T2 风险词 → tier 降 t0 短链。
+ *  含业务逻辑的升级（认证/迁移/公共契约）由 T2_KW 优先拦住——存疑就高不被 chore 放宽。 */
+const CHORE_KW = /升级.{0,8}(依赖|SDK|包|npm|pi\b)|(依赖|SDK|npm|包).{0,6}(升级|更新)|bump[-_ ]?\w*|锁步|dependency\s*(bump|upgrade)|revert|回滚/i;
 const WAIVE_KW = /验收标准|验收命令|复现步骤|复现命令|acceptance\s*criteria|无需澄清|不用问/i;
 const CHAT_KW = /^(你好|您好|hi|hello|hey|在吗|谢谢|多谢|感谢|好的|嗯+|ok|okay|收到|再见|拜拜|辛苦了|thanks?(\s+a\s*lot|\s+so\s+much)?|thank\s*you)[!！。.~～\s]*$/i; // 整句精确匹配才放行——含工作意图不误伤
 const FOLLOWUP_KW = /这个|上述|上面|刚才|上一?轮|据此|接着|深入|在其?基础上|按这个/; // 契约 24/A 兜底：指代词命中且存在上轮才承接
@@ -51,8 +55,13 @@ export function isStackTrace(text: string): boolean {
   return frames && marker;
 }
 
+/** chore 判定（纯函数测试面）：CHORE_KW 命中且无 T2 风险词——确定性证据，优先于模型 tier 判断。 */
+export function isChoreRequest(text: string): boolean {
+  return CHORE_KW.test(text) && !T2_KW.test(text);
+}
+
 export function heuristicRoute(request: string): RouteResult {
-  const tier: Tier = T2_KW.test(request) ? "t2" : T0_KW.test(request) ? "t0" : "t1";
+  const tier: Tier = T2_KW.test(request) ? "t2" : T0_KW.test(request) || isChoreRequest(request) ? "t0" : "t1";
   const waive = WAIVE_KW.test(request);
   const title = polishTitle(request);
   if (CHAT_KW.test(request.trim())) return { path: "chat", tier, waive, title, reason: "问候/闲聊，直接对话", by: "heuristic" };
@@ -123,7 +132,7 @@ export function buildRouterPrompt(request: string, lastRunRequest?: string): str
     "research=需要系统性调研并产出结论文档（方案建议/选型/可行性），或答案在仓库之外需联网查证（价格/市售/最新版本/他人项目）；prd=只产出需求文档。",
     "判定原则：问答拿不准 chat 还是 research 时选 chat——只读会话答不了会自动提示升级为工作循环，代价很低；但带明确交付动词（加/改/修/实现/重构/写份）且无调研词（调研/对比/选型/方案）的请求必须进 feature/bugfix。",
     "同时判断（仅 feature 需要，其余路径 tier 照填 t1）：",
-    "tier: t0=单文件微改动/补测试/改文案；t2=触达认证/加密/数据迁移/公共契约；t1=其余常规；存疑就高不就低",
+    "tier: t0=单文件微改动/补测试/改文案/依赖升级与 bump 等 chore（无业务逻辑变更）；t2=触达认证/加密/数据迁移/公共契约；t1=其余常规；存疑就高不就低",
     "waive: yes=需求已含验收标准/复现命令等完整证据无需澄清；no=仍需澄清",
     "title: 不超过12字的动宾短语标题（如「抽取通用开发框架」），概括需求目标，禁止照抄原话",
     ...(hasLastRun
@@ -177,15 +186,22 @@ export async function routeRequest(
   opts: { allowCodePaths?: boolean; lastRun?: { runId: string; request: string }; routerModel?: string } = {},
 ): Promise<RouteResult & { text: string }> {
   const { path, text } = parsePrefix(request);
-  if (path) return { path, reason: "前缀指定", by: "prefix", tier: "t1", waive: false, title: polishTitle(text), text }; // 前缀是明确意志：tier 不猜，标题本地修饰
+  // 前缀是明确意志：path 不猜，tier 也不猜——唯 chore 例外：依赖升级/bump 关键词即确定性机械改动证据
+  // （20261227-1414 实测：前缀 feature 升级依赖走了 t1 全链 2h），与模型无关地降 t0；T2 风险词仍拦住。
+  if (path) {
+    const chore = (path === "feature" || path === "bugfix") && isChoreRequest(text);
+    return { path, reason: "前缀指定", by: "prefix", tier: chore ? "t0" : "t1", waive: false, title: polishTitle(text), text };
+  }
   let r: RouteResult;
   try {
     const m = await classify(text, { lastRun: opts.lastRun }, { model: opts.routerModel }); // T38/F8：models.router 小快模型降路由延迟与成本
     // 混合判定（实测模型对 waive 不稳定：同一「复现步骤/验收」请求 5 种配置 2 否 3 是；启发式关键词稳定）：
     //  · waive：验收标准/复现命令等关键词是确定性证据，模型不得否决（OR）
+    //  · chore：依赖升级/bump 等机械改动同理降 t0——仅模型 t2（风险词就高）可拦
     //  · tier：只升不降（maxTier）——启发式的 认证/加密/迁移 关键词做下限
     const h = heuristicRoute(text);
-    r = { ...m, waive: m.waive || h.waive, tier: maxTier(m.tier, h.tier) };
+    const chore = isChoreRequest(text);
+    r = { ...m, waive: m.waive || h.waive, tier: chore && m.tier !== "t2" ? "t0" : maxTier(m.tier, h.tier) };
   } catch {
     r = heuristicRoute(text);
     if (opts.lastRun && FOLLOWUP_KW.test(text)) r = { ...r, followUp: true }; // 兜底：有上轮 + 指代词命中才承接
