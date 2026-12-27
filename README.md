@@ -80,6 +80,10 @@ genpi --demo-run         # 无模型演示模式
 - **防死循环加固（2026-12-27 审查）**：机器自驱循环全部有界之上，给四个残余无界点加保险——①门禁打回软上限：同一门禁 `request_changes` 超 `gateChangeBudget`（缺省 3，配置写错警告回默认）转 stopped 可续，轮次随门禁块与 footer 可见（「已打回 N/3」），approve/reject/搁置不受限；②链漂移防回卷：`currentState` 漂出当前 tier 链（tier 变化/版本升级/手工编辑）不再静默回卷 `chain[0]` 整链重跑，转 stopped 落史 `chain_miss`；③队列失败重投：队列项启动失败放回队首防饿死，连续 2 次失败即移除（防「取出→失败→放回」变新死循环）；④引导失败计数：`worktreeSetup` 连续失败 ≥3 次 resume 上屏强提醒（成功即清零，不夺走续跑出路）。
 - **无 git 目录**：feature/bugfix/ops 自动降级为 research 并说明原因（代码路径需要隔离分支；ops 需要 git 仓库）。
 
+## 精准实现（少返工）
+
+PLAN 后任务↔需求双向追溯（漏需求不放行）；IMPLEMENT 每任务当场跑验收命令（红即当场修）；每步注入仓库结构图（改对文件）；facts.md 项目宪法（技术栈/约定/禁区一次定义）。详见 **[docs/nodes.md](docs/nodes.md)**「精准实现四件套」。
+
 ## 需求工程严格化（契约 41）
 
 需求环节最不能糊：CLARIFY 必须产出 `requirements.md`（六节机器校验），澄清结论经 **GATE_REQ 需求确认门**（你确认「这就是我要的」才进实施，`gates.req` 可关）；提问纪律强化（能自查不问、只问改变实现选择的问题、≤5 问）；CRITIC 评审基准升级为你确认过的需求规格——澄清好了，实施才不偏。详见 **[docs/nodes.md](docs/nodes.md)**「需求工程严格化」。

@@ -60,6 +60,8 @@ function makeWorld(handler: FakeRunner["handler"], request = "加定时发布", 
   const wtSeen = new Set<string>(); // P0 resume 补建：fake worktree 目录真建出来（existsSync 可判），复用/挂回 created=false
   const mergeCalls: { projectRoot: string; worktreeDir: string; prUrl: string }[] = []; // 契约 31：mergeAndClean 调用记录（manual 路径应恒为空）
   const pushCalls: { worktreeDir: string; runId: string }[] = []; // 契约 32：pushAndMr 调用记录（自动批准≠跳过交付）
+  const execCalls: { cwd: string; cmd: string }[] = [];
+  let execFailFor: string[] = [];
   const git: GitOps = {
     async mergeAndClean(projectRoot, worktreeDir, o) {
       mergeCalls.push({ projectRoot, worktreeDir, prUrl: o.prUrl });
@@ -96,9 +98,13 @@ function makeWorld(handler: FakeRunner["handler"], request = "加定时发布", 
       asked.push(q);
       return "好的";
     },
+    exec: async (cwd: string, cmd: string) => {
+      execCalls.push({ cwd, cmd });
+      return { code: execFailFor.includes(cmd) ? 1 : 0, out: "src/a.ts\nsrc/lib/b.ts\nREADME.md" };
+    }, // 契约 43/44：repoMap 与逐任务即时验收的命令面（可注入失败）
   };
   Object.assign(config, opts.config); // 契约 32：门禁策略等配置补丁（deps.config 同一对象，resume 中途改策略亦可测）
-  return { projectRoot, request, events, asked, deps, runner: deps.runner as FakeRunner, setupCalls, config, mergeCalls, pushCalls };
+  return { projectRoot, request, events, asked, deps, runner: deps.runner as FakeRunner, setupCalls, config, mergeCalls, pushCalls, execCalls, setExecFail: (cmds: string[]) => { execFailFor = cmds; } };
 }
 
 describe("LoopEngine", () => {
@@ -1223,7 +1229,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     const hist1 = readFileSync(join(runDirOf(a, r1), "phase-history.jsonl"), "utf8");
     expect(hist1).toContain('"event":"push_mr"');
     expect(hist1).toContain('"event":"merged"');
-    expect(a.events.find((e) => e.type === "run_notice")).toMatchObject({ note: expect.stringContaining("https://github.com/a/b/pull/7") });
+    expect(a.events.find((e) => e.type === "run_notice" && (e as { note: string }).note.includes("pull/7"))).toMatchObject({ note: expect.stringContaining("https://github.com/a/b/pull/7") }); // facts 引导提示是另一条 run_notice
     expect(a.events.some((e) => e.type === "run_warning")).toBe(false);
     expect(a.events.at(-1)).toMatchObject({ type: "run_done" });
     // manual（无 gh / 非 GitHub 远端 / mrTarget=none）：不调 mergeAndClean，无 notice——现状不变
@@ -1234,7 +1240,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     await e2.decide(r2, { kind: "approve" }); // GATE_DESIGN
     await e2.decide(r2, { kind: "approve" }); // GATE_MR
     expect(b.mergeCalls).toHaveLength(0);
-    expect(b.events.some((e) => e.type === "run_notice" || e.type === "run_warning")).toBe(false);
+    expect(b.events.some((e) => (e.type === "run_notice" || e.type === "run_warning") && !(e as { note: string }).note.includes("facts.md"))).toBe(false); // facts 宪法引导（契约 45）不算契约 31 通知
     expect(readFileSync(join(runDirOf(b, r2), "phase-history.jsonl"), "utf8")).toContain('"event":"push_manual"');
     // 合并失败：不判 run 失败——merge_failed 落史 + run_warning 给 PR URL；run 仍 done
     const c = mk("mr", false);
@@ -1246,7 +1252,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     expect(JSON.parse(readFileSync(join(runDirOf(c, r3), "run.json"), "utf8")).status).toBe("done");
     expect(readFileSync(join(runDirOf(c, r3), "phase-history.jsonl"), "utf8")).toContain('"event":"merge_failed"');
     expect(c.events.find((e) => e.type === "run_warning")).toMatchObject({ note: expect.stringContaining("https://github.com/a/b/pull/7") });
-    expect(c.events.some((e) => e.type === "run_notice")).toBe(false);
+    expect(c.events.some((e) => e.type === "run_notice" && !(e as { note: string }).note.includes("facts.md"))).toBe(false);
     expect(c.events.at(-1)).toMatchObject({ type: "run_done" });
   });
 
@@ -1793,5 +1799,80 @@ describe("需求确认门 GATE_REQ（契约 41）", () => {
     expect(w.events.some((e) => e.type === "gate_opened" && (e as { gate: string }).gate === "GATE_REQ")).toBe(false); // 豁免不摆需求门
     await engine.decide(runId, { kind: "approve" }); // GATE_MR
     expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+  });
+});
+
+describe("精准实现四件套（契约 42/43/44/45）", () => {
+  it("㊿j 任务↔需求追溯：MUST 断链 → PLAN fail 携断链清单注入重试；补齐后放行", async () => {
+    const w = makeWorld((spec, n) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "CLARIFY") writeFileSync(join(runDir, "requirements.md"), "# 需求\n## 背景与目标\n导出时区错\n## 范围内\nUTC 与 CSV\n## 范围外\n不重构\n## 功能需求\n- MUST-1 用 UTC 计算\n- MUST-2 导出 CSV\n- SHOULD-3 支持批量\n## 验收标准\n`npm test` 通过\n## 开放问题\n无\n");
+      if (spec.state === "PLAN") {
+        writeFileSync(join(runDir, "tasks.md"), n === 1 ? "# 任务\n- [ ] T1 用 UTC 计算 (MUST-1)\n" : "# 任务\n- [ ] T1 用 UTC 计算 (MUST-1)\n- [ ] T2 导出 CSV (MUST-2)\n");
+        return { result: ok(["tasks.md"]) };
+      }
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    writeFileSync("/tmp/genpi-probe41.json", JSON.stringify({ events: w.events.map((e) => ({ t: (e as { type: string }).type, s: (e as { summary?: string; note?: string; reason?: string; state?: string }).summary ?? (e as { note?: string }).note ?? (e as { reason?: string }).reason ?? (e as { state?: string }).state ?? "" })), req: existsSync(join(w.projectRoot, ".genpi", "runs", runId, "requirements.md")) ? readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "requirements.md"), "utf8") : "(缺)" }));
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认 → DESIGN
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN → PLAN
+    const plans = w.runner.calls.filter((c) => c.state === "PLAN");
+    expect(plans).toHaveLength(2); // 第一版断链被打回
+    expect(plans[1].instruction).toContain("任务与需求断链");
+    expect(plans[1].instruction).toContain("MUST-2");
+    expect(w.events.some((e) => e.type === "run_warning" && (e as { note: string }).note.includes("断链"))).toBe(true);
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+  });
+
+  it("㊿k 逐任务即时验收：任务自带验收命令当场执行，红即拦截（不推进下一任务）", async () => {
+    const w = makeWorld((spec) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "PLAN") {
+        writeFileSync(join(runDir, "tasks.md"), "# 任务\n- [ ] T1 加字段\n  验收：`npm test`\n- [ ] T2 导出\n  验收：`npm run lint`\n");
+        return { result: ok(["tasks.md"]) };
+      }
+      return { result: ok() };
+    });
+    w.setExecFail(["npm run lint"]); // T2 的验收命令红
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    await engine.decide(runId, { kind: "approve" }); // GATE_REQ
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    writeFileSync("/tmp/genpi-probe42.json", JSON.stringify({ exec: w.execCalls, events: w.events.map((e) => ({ t: (e as { type: string }).type, s: (e as { summary?: string }).summary ?? (e as { state?: string }).state ?? (e as { note?: string }).note ?? "" })).slice(-16), run: JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) }));
+    const stopped = w.events.find((e) => e.type === "run_stopped");
+    expect(stopped).toBeTruthy();
+    expect(w.events.some((e) => e.type === "run_warning" && (e as { note: string }).note.includes("验收失败当场拦截") && (e as { note: string }).note.includes("npm run lint"))).toBe(true); // 拦截即上屏（run_warning 通道）
+    expect(w.execCalls.some((c) => c.cmd === "npm test")).toBe(true); // T1 验收照跑
+    expect(w.execCalls.some((c) => c.cmd === "npm run lint")).toBe(true);
+    const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { status: string };
+    expect(rec.status).toBe("stopped");
+  });
+
+  it("㊿l 仓库结构图：指令注入 git ls-files 摘要（勿凭空猜路径）", async () => {
+    const w = makeWorld(() => ({ result: ok() }));
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    await engine.decide(runId, { kind: "approve" }); // GATE_REQ
+    expect(w.runner.calls.some((c) => c.instruction.includes("仓库结构") && c.instruction.includes("src/a.ts"))).toBe(true);
+    await engine.decide(runId, { kind: "approve" });
+  });
+
+  it("㊿m 项目宪法：facts 缺失时 INIT 提示 + VERIFY 记录自动建卡（含宪法节）", async () => {
+    const w = makeWorld((spec) => {
+      if (spec.state === "VERIFY") return { result: ok([], [{ command: "npm test", exitCode: 0, outputTail: "ok" }]) };
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    expect(w.events.some((e) => e.type === "run_notice" && (e as { note: string }).note.includes("facts.md"))).toBe(true); // 宪法引导
+    await engine.decide(runId, { kind: "approve" }); // GATE_REQ
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
+    const facts = readFileSync(join(w.projectRoot, ".genpi", "facts.md"), "utf8");
+    expect(facts).toContain("技术栈与命令");
+    expect(facts).toContain("- `npm test`"); // 验收命令自动补录
   });
 });

@@ -7,7 +7,7 @@ import type { CommandEvidence, EngineEvent, GateDecision, PathId, RunId, RunReco
 import type { Ledger } from "./ledger";
 import { chainFor, gateAutoReason, isValidState, PATHS, roleFor, type PathDef } from "./paths";
 import { isStackTrace } from "../router";
-import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, tick } from "./tasks";
+import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, taskAcceptanceCommands, tick, traceDefect } from "./tasks";
 import { ARTIFACT_FILE, artifactDefect, criticBlockedItems, readCriticVerdict } from "./artifacts";
 import { masksExitCode } from "../agent/step-runner";
 
@@ -41,13 +41,15 @@ export interface EngineDeps {
   projectRoot: string;
   emit(e: EngineEvent): void;
   ask(prompt: string): Promise<string>;
+  /** 契约 43/44：引擎侧命令执行（逐任务即时验收 / 仓库结构图）——缺省由 bootstrap 注入 shell exec */
+  exec?(cwd: string, cmd: string, signal?: AbortSignal): Promise<{ code: number; out: string }>;
 }
 
 export const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
   CLARIFY: "澄清需求并产出 requirements.md（背景与目标/范围内/范围外/功能需求/验收标准/开放问题，节用 markdown 标题——缺节不放行）：先读仓库代码与事实卡，能自查的不问用户；只问会改变实现选择的问题（每行以 ❓ 开头，≤5 个）；问完或无疑问即产出 requirements.md 保存到运行目录（验收标准必须可测）",
   DESIGN: "写 design.md（动机与范围/技术方案/行为契约，节用 markdown 标题——缺节不放行），保存到运行目录",
   CRITIC: "设计评审（只审不写）：读运行目录 requirements.md（无则以需求原话为基准）与 design.md 逐条核对（需求覆盖/技术可行），产出 critic.md（## 覆盖矩阵：需求要点 ↔ 设计对应；## 阻断项：不解决就不能进计划的问题，每项一行 `- [ ] 描述`，无则写「无」——节用 markdown 标题，缺节不放行；阻断项会被引擎解析并打回 DESIGN）",
-  PLAN: "基于 design.md 写 tasks.md（原子任务清单，每个任务一行以 `- [ ] ` 开头、行内含文件/步骤/验收命令——引擎按 `- [ ]` 行逐任务驱动 IMPLEMENT，无此格式不被接受；验收命令须可失败——优先裸命令（npm test/grep -q/diff），管道末段须为可断言命令（grep/test/diff/jq 等），echo/true/$(…)/末段 head|tail 管道会被机器剔除）",
+  PLAN: "基于 design.md 与 requirements.md 写 tasks.md（原子任务清单，每个任务一行以 `- [ ] ` 开头、行内含文件/步骤/验收命令——引擎按 `- [ ]` 行逐任务驱动 IMPLEMENT，无此格式不被接受；验收命令须可失败——优先裸命令（npm test/grep -q/diff），管道末段须为可断言命令（grep/test/diff/jq 等），echo/true/$(…)/末段 head|tail 管道会被机器剔除）；契约 42 追溯：每个任务行末标注对应需求编号（如 (MUST-1)），requirements.md 的每条 MUST 都必须有任务覆盖——引擎做双向追溯校验，断链不放行",
   IMPLEMENT: "按 tasks.md 逐任务实现（TDD：先红后绿），完成后在 tasks.md 勾销",
   VERIFY: "运行项目验证命令（测试/构建/lint），逐条记录命令与 exit code。证据纪律：evidence 只能包含本步用 bash 工具真实逐条执行的命令——用 read 查看文件不算执行（要看内容就跑 cat）；探索性复合命令（含 ; 或 || 或 $(）不要写进 evidence，需要验证就单独重跑该命令",
   REPRODUCE: "复现 bug：给出最小复现步骤与证据",
@@ -154,6 +156,10 @@ export class LoopEngine {
     }
     await this.deps.ledger.writeRun(runDir, rec);
     onCreated?.(runId); // runId 在 drive 前即回调：调用方（TUI）在初始 drive 期间即可响应 escape/steering
+    if (path === "feature" && !existsSync(join(this.deps.projectRoot, ".genpi", "facts.md"))) {
+      // 契约 45：项目宪法引导（一次性提示，不阻塞——facts 是增益）
+      this.#emit({ type: "run_notice", runId, note: "💡 建议先填 .genpi/facts.md 项目宪法（技术栈与命令/代码约定/禁区——每 step 自动注入）；本轮先继续，VERIFY 通过的命令会自动补录" });
+    }
     if (def.needsWorktree) {
       try {
         // 引导被用户中断：run 已置 stopped（setup_aborted 落史），不进 drive
@@ -693,11 +699,34 @@ export class LoopEngine {
     }
     let last: StepResult = { ok: true, summary: "", artifacts: ["tasks.md"], evidence: [] };
     let usage: { input: number; output: number } | undefined; // T38/D6：逐任务用量聚合
+    const taskCwd = def.needsWorktree && worktree ? worktree : this.deps.projectRoot;
     for (const t of tasks) {
       last = await this.#runStep(runDir, runId, def, state, request, worktree, `# 本任务\n${t.text}\n完成后把 tasks.md 中该任务行勾选为 [x]`, tier);
       if (usage && last.usage) usage = { input: usage.input + last.usage.input, output: usage.output + last.usage.output };
       else if (last.usage) usage = { ...last.usage };
       if (!last.ok) return usage ? { ...last, usage } : last; // 失败即返回（budget 扣减/STOP 由 drive 处理）
+      // 契约 43：任务级即时验收（aider 模式）——编辑完当场跑本任务自带验收命令，红即当场修
+      // （错误暴露点从「VERIFY 阶段」提前到「当下」，返工半径最小化；命令与任务行/延续行的「验收：」解析同源）
+      // 顺序纪律：验收通过才勾选——失败任务不得被标记完成（否则下轮「全勾选短路」会放行未完成的活）
+      const acc = taskAcceptanceCommands(tasksMd, t.line);
+      if (acc.length > 0 && this.deps.exec) {
+        const failures: string[] = [];
+        for (const cmd of acc) {
+          let r: { code: number; out: string };
+          try {
+            r = await this.deps.exec(taskCwd, cmd);
+          } catch (e) {
+            failures.push(`\`${cmd}\`（执行异常：${String(e).slice(0, 80)}）`);
+            continue;
+          }
+          if (r.code !== 0) failures.push(`\`${cmd}\`（exit ${r.code}）`);
+        }
+        if (failures.length > 0) {
+          const summary = `任务「${t.text}」验收失败当场拦截：${failures.join("；")}——当场修复本任务（不要勾选、不要推进下一任务）`;
+          this.#emit({ type: "run_warning", runId, note: summary }); // 反沉默：拦截即上屏（与产物校验失败同通道）
+          return { ok: false, summary, artifacts: ["tasks.md"], evidence: [] };
+        }
+      }
       tasksMd = tick(tasksMd, t.line);
       writeFileSync(tasksPath, tasksMd);
       await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: state, event: "task_done", note: t.text });
@@ -731,7 +760,7 @@ export class LoopEngine {
   async #runPlan(runDir: string, runId: RunId, def: PathDef, request: string, worktree: string | undefined, tier: Tier | undefined): Promise<StepResult> {
     const r = await this.#runStep(runDir, runId, def, "PLAN", request, worktree, undefined, tier);
     if (!r.ok) return r;
-    const defect = planDefect(runDir);
+    const defect = planDefect(runDir) ?? planTraceDefect(runDir);
     if (!defect) return r;
     this.machineFail.set(runId, defect);
     this.#emit({ type: "run_warning", runId, note: `PLAN 产物校验失败：${defect}` });
@@ -739,13 +768,49 @@ export class LoopEngine {
   }
 
   /** IMPLEMENT 入口格式修复：跑一步只重写 tasks.md（不改代码）。返回 null = 已修复可继续逐任务；返回 StepResult = 修复步失败或重写无效（fail）。 */
+  repoMapCache = new Map<string, { ts: number; map: string }>();
+  /** 契约 44：仓库结构图（git ls-files；≤60 文件全列，否则两级目录聚合；1200 字符封顶；5 分钟缓存）。
+   *  无 exec/非 git 仓库 → 空串（不注入）。 */
+  async #repoMap(cwd: string): Promise<string> {
+    if (!this.deps.exec) return "";
+    const hit = this.repoMapCache.get(cwd);
+    if (hit && Date.now() - hit.ts < 300_000) return hit.map;
+    let map = "";
+    try {
+      const r = await this.deps.exec(cwd, "git ls-files");
+      if (r.code === 0) {
+        const files = r.out.split("\n").map((f) => f.trim()).filter(Boolean);
+        if (files.length > 0) {
+          let body: string;
+          if (files.length <= 60) body = files.join("\n");
+          else {
+            const dirs = new Map<string, number>();
+            for (const f of files) {
+              const seg = f.split("/");
+              const key = seg.length <= 2 ? f : `${seg.slice(0, 2).join("/")}/`;
+              dirs.set(key, (dirs.get(key) ?? 0) + 1);
+            }
+            body = [...dirs.entries()].sort().map(([d, n]) => (n > 1 ? `${d} (${n})` : d)).join("\n");
+          }
+          map = body.slice(0, 1200);
+        }
+      }
+    } catch {
+      return "";
+    }
+    this.repoMapCache.set(cwd, { ts: Date.now(), map });
+    return map;
+  }
+
   /** 契约 37：VERIFY 通过的验收命令记入项目事实卡 .genpi/facts.md「已验证命令」节（去重、20 行封顶）。
    *  文件不存在则带模板创建；只动自动记录节，用户手写内容不碰。facts 是增益不是纪律——写失败由调用方吞。 */
   #captureVerifiedCommands(evidence: CommandEvidence[]): void {
     const factsPath = join(this.deps.projectRoot, ".genpi", "facts.md");
     const SECTION = "## 已验证命令（引擎自动记录）";
     const cap = "上限 20 行，超出按先进先出淘汰";
-    let content = existsSync(factsPath) ? readFileSync(factsPath, "utf8") : `# 项目事实卡\n\n手工维护区（构建/测试/lint 命令、代码约定、禁区文件——随便写）\n\n${SECTION}\n\n<!-- ${cap} -->\n`;
+    let content = existsSync(factsPath)
+      ? readFileSync(factsPath, "utf8")
+      : `# 项目事实卡（每 step 自动注入；本节为项目宪法——一次填好，全项目生效）\n\n## 技术栈与命令\n<!-- 构建/测试/lint 命令、包管理器，如：包管理器 pnpm；测试 pnpm test -->\n\n## 代码约定\n<!-- 命名/目录/风格约定 -->\n\n## 禁区\n<!-- 不要动的文件/模块 -->\n\n${SECTION}\n\n<!-- ${cap} -->\n`;
     if (!content.includes(SECTION)) content += `\n${SECTION}\n\n<!-- ${cap} -->\n`;
     const lines = content.split("\n");
     const head = lines.findIndex((l) => l.trim() === SECTION);
@@ -788,12 +853,13 @@ export class LoopEngine {
         return { ok: false, aborted: true, summary: "用户中断", artifacts: [], evidence: [] };
       }
       const questions: string[] = [];
+      const workingDir = def.needsWorktree && worktree ? worktree : this.deps.projectRoot;
       const spec: StepSpec = {
         state,
-        instruction: [await this.#instruction(state, runId, request, runDir, tier, def), taskDirective ?? ""].filter(Boolean).join("\n\n"),
+        instruction: [await this.#instruction(state, runId, request, runDir, tier, def, workingDir), taskDirective ?? ""].filter(Boolean).join("\n\n"),
         methodology: this.deps.resources.byState(state),
         preamble: this.deps.resources.preamble(),
-        workingDir: def.needsWorktree && worktree ? worktree : this.deps.projectRoot,
+        workingDir,
         role: roleFor(state),
         // T38/A2：自报产物解析根——运行目录（design.md 等文档）、工作目录（IMPLEMENT 代码文件）、
         // 项目根（E2E v4：模型常自报 .genpi/runs/... 项目根相对路径，缺此根会误判产物不存在）
@@ -855,7 +921,7 @@ export class LoopEngine {
     }
   }
 
-  async #instruction(state: StateId, runId: RunId, request: string, runDir: string, tier?: Tier, def?: PathDef): Promise<string> {
+  async #instruction(state: StateId, runId: RunId, request: string, runDir: string, tier?: Tier, def?: PathDef, workingDir?: string): Promise<string> {
     const steering = (this.steering.get(runId) ?? []).join("\n");
     const machineFail = this.machineFail.get(runId); // 引擎判的产物缺陷（当前仅 PLAN 校验）：重试指令必须说明，否则模型盲重跑
     this.steering.set(runId, []);
@@ -883,11 +949,14 @@ export class LoopEngine {
     // 截断 2000 字防上下文膨胀（事实卡应保持精炼）；文件不存在 = 无注入（不创建，避免空模板噪音）。
     const factsPath = join(this.deps.projectRoot, ".genpi", "facts.md");
     const facts = existsSync(factsPath) ? readFileSync(factsPath, "utf8").slice(0, 2000) : "";
+    // 契约 44：仓库结构图（git ls-files 摘要，≤1200 字符，5 分钟缓存）——改文件前先定位，勿凭空猜路径
+    const repoMap = await this.#repoMap(workingDir ?? this.deps.projectRoot);
     return [
       `# 状态任务：${STATE_INSTRUCTIONS[state] ?? state}`,
       `# 需求：${request}`,
       `# 运行目录: ${runDir}`,
       facts ? `# 项目事实（.genpi/facts.md——已验证过的命令与项目约定，直接用，勿重复探索）\n${facts}` : "",
+      repoMap ? `# 仓库结构（git ls-files 摘要——改文件前先据此定位，勿凭空猜路径）\n${repoMap}` : "",
       qa ? `# 已有问答上下文\n${qa}` : "",
       verifyPinned,
       parent ? `# 前轮上下文（承接 run，契约 24）\n前轮需求：${parent.request}\n前轮产物目录：${parent.runDir}——先读再动手${followupHint ? `；${followupHint}` : ""}` : "",
@@ -951,6 +1020,15 @@ export function fmtUsage(u: { input: number; output: number }): string {
 }
 
 /** PLAN 产物校验：tasks.md 存在但无 checkbox 任务行 → 缺陷描述；否则 null（不存在 = 单步降级，非缺陷） */
+/** 契约 42：任务↔需求追溯（PLAN 后机器校验）——requirements.md 存在且含 MUST 基线时双向对齐；
+ *  tasks.md 缺失不在此判（planDefect/IMPLEMENT 入口已管）。 */
+function planTraceDefect(runDir: string): string | null {
+  const reqPath = join(runDir, "requirements.md");
+  const tasksPath = join(runDir, "tasks.md");
+  if (!existsSync(reqPath) || !existsSync(tasksPath)) return null;
+  return traceDefect(readFileSync(reqPath, "utf8"), readFileSync(tasksPath, "utf8"));
+}
+
 export function planDefect(runDir: string): string | null {
   const p = join(runDir, "tasks.md");
   if (!existsSync(p)) return null;

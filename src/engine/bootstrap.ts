@@ -57,6 +57,7 @@ export function bootstrap(opts: BootstrapOptions): Bootstrapped {
     ledger,
     resources: createResourceProvider(),
     git: createGitOps(createShellExec(), { ghPath: "gh" }),
+    exec: createShellExec(), // 契约 43/44：逐任务即时验收 + 仓库结构图
     config,
     projectRoot: opts.projectRoot,
     emit: opts.emit ?? (() => {}),
