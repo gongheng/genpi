@@ -1644,3 +1644,32 @@ describe("项目事实卡（契约 37）", () => {
     expect(facts.split("- `npm test`").length - 1).toBe(1); // 去重：同命令只记一次
   });
 });
+
+describe("t0 in-place 轻路径（契约 38）", () => {
+  it("㊿c in-place：不建 worktree/分支、GATE_MR 本地确认（不推送不建 PR）、批准即归档", async () => {
+    const w = makeWorld(() => ({ result: ok() }), "加定时发布", { config: { t0Mode: "in-place" } });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request, undefined, { tier: "t0" });
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" });
+    const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { worktree?: string };
+    expect(rec.worktree).toBeUndefined(); // 不建 worktree
+    const gate = w.events.find((e) => e.type === "gate_opened") as { consequence?: string };
+    expect(gate.consequence).toContain("本地模式");
+    expect(gate.consequence).toContain("不推送");
+    await engine.decide(runId, { kind: "approve" });
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+    expect(w.pushCalls).toHaveLength(0); // 不推送
+    expect(w.mergeCalls).toHaveLength(0); // 不建 PR
+  });
+
+  it("㊿d isolated（缺省）行为不变：t0 仍建 worktree、批准走推送+PR", async () => {
+    const w = makeWorld(() => ({ result: ok() }), "加定时发布", { mrMode: "mr" });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request, undefined, { tier: "t0" });
+    const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { worktree?: string };
+    expect(rec.worktree).toBeTruthy();
+    await engine.decide(runId, { kind: "approve" });
+    expect(w.pushCalls).toHaveLength(1); // 契约 31：批准即推送+建 PR+合并
+    expect(w.mergeCalls).toHaveLength(1);
+  });
+});

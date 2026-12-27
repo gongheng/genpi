@@ -61,6 +61,19 @@ export function createGitOps(exec: ExecFn, opts: GitOpsOptions = {}): GitOps {
     },
 
     async mrPreview(worktreeDir, baseSha) {
+      if (baseSha === "HEAD") {
+        // 契约 38：in-place 本地预览——未提交改动（含暂存）即审批对象
+        const st = await exec(worktreeDir, "git status --porcelain");
+        const diff = await exec(worktreeDir, "git diff --stat HEAD");
+        const parts = ["本地模式：批准=归档（改动留在当前分支，不推送/不建 PR）"];
+        const dirty = st.code === 0 ? st.out.trim().split("\n").filter(Boolean) : [];
+        if (dirty.length === 0) parts.push("⚠ 无未提交改动：实施内容未提交？批准将只归档台账");
+        else {
+          parts.push(`未提交改动 ${dirty.length} 个文件`);
+          if (diff.code === 0 && diff.out.trim()) parts.push("", diff.out.trim());
+        }
+        return parts.join("\n");
+      }
       const base = baseSha ?? "HEAD~1";
       const log = await exec(worktreeDir, `git log --oneline "${base}..HEAD"`);
       const diff = await exec(worktreeDir, `git diff --stat "${base}..HEAD"`);

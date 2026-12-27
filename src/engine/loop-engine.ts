@@ -279,6 +279,7 @@ export class LoopEngine {
   /** GATE_MR 批准动作（decide 人工批准与契约 32 策略自动批准共用）：MR 描述富化 → pushAndMr →
    *  建成 PR（mode=mr）则批准即合并（契约 31）。失败不判 run 失败（代码已交付到 PR）。 */
   async #approveMr(runDir: string, rec: RunRecord): Promise<void> {
+    if (this.#inPlace(rec)) return; // 契约 38：in-place 无 MR——批准即归档，改动留在当前分支（实施步已按 git 纪律提交）
     const runId = rec.id;
     // MR 描述富化（P3）：需求原话/路径/分级/产物指路写 mr-body.md（台账内可审计），--body-file 传入；写失败退回默认文案
     const bodyFile = join(runDir, "mr-body.md");
@@ -372,8 +373,14 @@ export class LoopEngine {
 
   /** 契约 5：代码路径必须有隔离 worktree（start/resume 共用）。缺失时补建；成功后落账。 */
   /** 返回 true=依赖引导被用户中断（run 已置 stopped，调用方不进 drive）。 */
+  /** 契约 38：t0 in-place 判定——微改动在当前分支直接改（不建 worktree/分支，GATE_MR 只本地确认不推送） */
+  #inPlace(rec: RunRecord): boolean {
+    return this.deps.config.t0Mode === "in-place" && rec.path === "feature" && rec.tier === "t0";
+  }
+
   async #ensureRunWorktree(runId: RunId, runDir: string, rec: RunRecord, def: PathDef): Promise<boolean> {
     if (!def.needsWorktree) return false;
+    if (this.#inPlace(rec)) return false; // 契约 38：in-place 微改动不建 worktree（start/resume 共用此收口）
     if (rec.worktree && !rec.needsSetup) return false; // needsSetup：上次引导中断/失败，重试（deps 不完整不可直接用）
     const wt = await this.deps.git.ensureWorktree(this.deps.projectRoot, runId, this.deps.config.branchPrefix, this.deps.config.worktreeDir);
     rec.worktree = wt.path;
@@ -521,9 +528,10 @@ export class LoopEngine {
         await this.deps.ledger.writeRun(runDir, rec);
         let artifactPath = gate.artifact === "mr" ? "MR 变更摘要" : join(basename(runDir), gate.artifact);
         if (state === "GATE_DESIGN" && rec.criticVerdict === "pass") artifactPath += "（critic 已通过）"; // 契约 35：人审时评审结论随门禁块可见
-        const preview = gate.artifact === "mr" && rec.worktree ? await this.deps.git.mrPreview(rec.worktree, rec.baseSha) : undefined;
+        const inPlace = this.#inPlace(rec);
+        const preview = gate.artifact === "mr" ? await this.deps.git.mrPreview(inPlace ? this.deps.projectRoot : rec.worktree ?? "", inPlace ? "HEAD" : rec.baseSha) : undefined;
         // 交互 P1：批准后果默认随门禁块可见（契约 31 后 a=合并，此前后果只在 p 预览里）；T2/大变更追加风险标注
-        const consequence = gate.artifact === "mr" ? gateMrConsequence(rec.tier, preview) : undefined;
+        const consequence = gate.artifact === "mr" ? (inPlace ? "本地模式（t0 in-place）：批准=本地归档——改动留在当前分支，不推送/不建 PR" : gateMrConsequence(rec.tier, preview)) : undefined;
         const rounds = rec.gateRounds?.[state] ?? 0; // 打回轮次随门禁块可见（防无限打回循环）
         const baseNote = rounds > 0 ? `${gate.artifact}（打回 ${rounds}/${this.deps.config.gateChangeBudget}）` : gate.artifact;
         const note = state === "GATE_DESIGN" && rec.criticVerdict === "pass" ? `${baseNote}（critic 已通过）` : baseNote; // 契约 35：人审时知道评审结论

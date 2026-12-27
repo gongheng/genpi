@@ -239,3 +239,24 @@ describe("thinking 推理档位（契约 16 扩展·思考过程旋钮）", () =
     }
   });
 });
+
+describe("t0Mode 轻路径形态（契约 38）", () => {
+  it("in-place 收窄保留；非法值警告回默认 isolated；缺省无字段（isolated 语义）", () => {
+    const home = mkd();
+    const project = mkd();
+    try {
+      mkdirSync(join(project, ".genpi"), { recursive: true });
+      writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ t0Mode: "in-place" }));
+      expect(resolveConfig(project, home).t0Mode).toBe("in-place");
+      writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ t0Mode: " turbo " }));
+      const c2 = resolveConfig(project, home);
+      expect(c2.t0Mode).toBe("isolated");
+      expect(c2.warnings.some((w) => w.includes("t0Mode"))).toBe(true);
+      rmSync(join(project, ".genpi", "config.json"));
+      expect(resolveConfig(project, home).t0Mode).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+});

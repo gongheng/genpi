@@ -130,6 +130,19 @@ Zed `settings.json`（command 用 `which genpi` 的绝对路径）：
 
 ---
 
+## t0 微改动轻路径（契约 38，opt-in）
+
+最高频场景（改一行文案/小修）不该付 worktree+分支+PR 的全套成本：
+
+```json
+{ "t0Mode": "in-place" }
+```
+
+- **in-place**：T0 微改动在当前分支直接改（不建 worktree/分支）；GATE_MR 降级为「本地 diff 确认」——批准即本地归档，**不推送、不建 PR**，改动留在当前分支；
+- **isolated**（缺省）：现状不变（worktree + 推送 + 自动合并）；
+- 取舍：in-place 放弃隔离，换来零摩擦——适合个人仓库/无保护分支的日常；团队仓库/保护分支请保持 isolated；
+- T1/T2 与 bugfix 不受影响（始终隔离）。
+
 ## 项目事实卡（契约 37）
 
 `.genpi/facts.md`——genpi 的项目记忆，让每次 run 不必重新认识你的项目：

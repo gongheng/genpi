@@ -18,6 +18,9 @@ export interface ResolvedConfig {
   /** 步骤会话转录持久化（自审四遍）：缺省 true 沿用既有「供审计」承诺（每步一文件 ~/.genpi/sessions/，永不自动清理，需 genpi clean --sessions 回收）；
    *  false 则用内存会话——run.sessionIds 索引照常生成但无转录文件，审计靠台账（phase-history 已记证据/用量/问答），零磁盘增长 */
   persistStepSessions?: boolean;
+  /** t0 微改动路径形态（契约 38）：isolated=隔离 worktree+分支+PR（缺省，现状不变）；in-place=当前分支直接改，
+   *  不建 worktree/分支、GATE_MR 只做本地 diff 确认不推送——小改动零摩擦，代价是放弃隔离（opt-in） */
+  t0Mode?: "isolated" | "in-place";
   /** 门禁策略（契约 32）：按门禁调严松——严格度本身是代码可配置策略，「机器强制」不变（自动批准同样由引擎代码执行，模型无权放行）。
    *  缺省全部 always（现状不变）。mr=never 为高风险配置：GATE_MR 自动批准=推送+建 PR+自动合并，零人工门。 */
   gates?: GatesConfig;
@@ -186,6 +189,11 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
     branchPrefix: merged.branchPrefix ?? defaults.branchPrefix,
     worktreeDir: merged.worktreeDir ?? defaults.worktreeDir,
     budget: typeof merged.budget === "number" ? merged.budget : defaults.budget,
+    ...(merged.t0Mode !== undefined ? (() => {
+      if (merged.t0Mode === "in-place" || merged.t0Mode === "isolated") return { t0Mode: merged.t0Mode };
+      warnings.push(`t0Mode 值无效（${String(merged.t0Mode)}）：可用 isolated / in-place，已用默认 isolated`);
+      return { t0Mode: "isolated" }; // 显式落默认值（统计/调试可见）
+    })() : {}),
     gateChangeBudget,
     models: { ...(user.value.models as object), ...(project.value.models as object) } as ResolvedConfig["models"],
     ...normalizeThinking(user.value.thinking, join(agentDir, "settings.json"), warnings, project.value.thinking, join(projectRoot, ".genpi", "config.json")),
