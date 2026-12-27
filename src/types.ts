@@ -10,6 +10,9 @@ export type StepRole = "implementer" | "reviewer" | "clarifier" | "designer" | "
 /** 配置层模型角色全集：StepRole + router（路由分类专用，非步骤角色） */
 export type ModelRole = StepRole | "router";
 
+/** 推理档位（SDK ThinkingLevel 透传，SDK 按模型能力 clamp——不支持的模型自动回落） */
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+
 /** 设计评审裁决（CRITIC 产出，GATE_DESIGN 策略 critic 消费） */
 export type CriticVerdict = "pass" | "blocked";
 

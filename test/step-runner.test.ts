@@ -477,3 +477,21 @@ function bashToolEvents(command: string, exitCode: number, output = "done"): unk
     { type: "tool_execution_end", toolCallId: "t1", toolName: "bash", result: { structuredContent: { exit_code: exitCode, output, truncated: false } } },
   ];
 }
+
+describe("按角色推理档位（契约 16 扩展·思考过程旋钮）", () => {
+  it("factory 收到 spec.role 对应的 thinkingLevel；未配置角色 undefined（跟随 settings 全局）", async () => {
+    const seen: (string | undefined)[] = [];
+    const s = fakeSession("ok");
+    setSessionFactoryForTest(async (o) => {
+      seen.push(o.thinkingLevel);
+      return s;
+    });
+    const runner = createPiStepRunner({ thinkingLevels: { implementer: "low", reviewer: "high" } });
+    const mk = (role?: "implementer" | "reviewer" | "critic"): StepSpec => ({ state: role === "critic" ? "CRITIC" : role === "reviewer" ? "REVIEW" : "IMPLEMENT", instruction: "t", methodology: [], preamble: "", workingDir: "/tmp", ...(role ? { role } : {}) });
+    await runner.run(mk("implementer"), () => {});
+    await runner.run(mk("reviewer"), () => {});
+    await runner.run({ state: "VERIFY", instruction: "t", methodology: [], preamble: "", workingDir: "/tmp" }, () => {}); // 无角色
+    setSessionFactoryForTest(null);
+    expect(seen).toEqual(["low", "high", undefined]);
+  });
+});

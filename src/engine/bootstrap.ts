@@ -49,7 +49,8 @@ export function bootstrap(opts: BootstrapOptions): Bootstrapped {
       createPiStepRunner({
         extensions: opts.extensions,
         additionalExtensionPaths: opts.additionalExtensionPaths,
-        models: config.models, // 契约 16：implementer/reviewer 角色模型
+        models: config.models, // 契约 16：节点角色模型
+        thinkingLevels: config.thinking, // 契约 16 扩展：按角色推理档位（缺省跟随 settings 全局）
         defaultModel: opts.defaultModel, // 跟随交互会话 /model 切换（低于角色配置）
         persistStepSessions: config.persistStepSessions, // 自审四遍：可关步骤会话落盘（缺省 true 沿用「供审计」）
       }),

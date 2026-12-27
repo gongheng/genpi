@@ -56,6 +56,16 @@
 | VERIFY | `verifier` | 轻/快模型 |
 | 其余（RESEARCH/PRD/DEBUG/EXECUTE…） | 回落全局默认 | — |
 
+### 推理档位（思考过程旋钮，契约 16 扩展）
+
+```json
+{ "thinking": { "clarifier": "low", "planner": "low", "verifier": "low", "designer": "medium", "implementer": "high", "reviewer": "high" } }
+```
+
+- 键 = 节点角色（同 models），值 = `off / minimal / low / medium / high / xhigh / max`；**缺省不配置 = 跟随 settings 全局档位（现状不变）**。SDK 按模型能力自动 clamp（不支持的档位/模型回落）。
+- 依据：路由分类实测（thinking high→low：单次 6.2s→1.1s、$0.02→$0.0001，判定准确率不降）——机械性节点（澄清问法/拆任务/跑验收命令）不值得深推理，评审与实现保深档。
+- 项目级覆盖用户级（`~/.genpi/settings.json` < `<项目>/.genpi/config.json`），非法值警告丢弃（同 gates 纪律）。
+
 ### CRITIC 评审的工作方式（契约 35）
 
 feature 链在 DESIGN 之后固定经过 CRITIC（t0 短链/bugfix 除外）：

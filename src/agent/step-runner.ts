@@ -4,7 +4,7 @@
 // T38：A1 验收命令强制（复合运算符审计 + pinned 覆盖）/ A2 产物存在性校验 / D6 token 用量聚合
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import type { CommandEvidence, StepEvent, StepResult, StepRunner, StepSpec, StateId, StepRole } from "../types";
+import type { CommandEvidence, StepEvent, StepResult, StepRunner, StepSpec, StateId, StepRole, ThinkingLevel } from "../types";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export interface SessionLike {
@@ -19,7 +19,7 @@ export interface SessionLike {
 }
 
 export type SessionFactory = (
-  opts: { cwd: string; model?: string; extensions?: InlineExtension[]; additionalExtensionPaths?: string[] },
+  opts: { cwd: string; model?: string; extensions?: InlineExtension[]; additionalExtensionPaths?: string[]; thinkingLevel?: ThinkingLevel },
 ) => Promise<SessionLike>;
 
 /** pi 扩展（内联工厂形态，签名与 pi ExtensionAPI 一致）。 */
@@ -141,6 +141,8 @@ export interface PiStepRunnerOptions {
   model?: string;
   /** 契约 16（扩展·节点角色化）：按角色指定模型，缺省回落 defaultModel/model/全局默认 */
   models?: Partial<Record<StepRole, string>>;
+  /** 按角色推理档位（契约 16 扩展·思考过程旋钮）：缺省跟随 settings 全局档位（现状不变）；SDK 按模型能力 clamp */
+  thinkingLevels?: Partial<Record<StepRole, ThinkingLevel>>;
   /** 会话当前模型解析器（如跟随交互会话 /model 切换）；优先于 model，低于角色配置 */
   defaultModel?: () => string | undefined;
   onSessionId?: (id: string) => void;
@@ -170,6 +172,7 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
         model: (spec.role && opts.models?.[spec.role]) || opts.defaultModel?.() || opts.model,
         extensions: opts.extensions,
         additionalExtensionPaths: opts.additionalExtensionPaths,
+        thinkingLevel: (spec.role && opts.thinkingLevels?.[spec.role]) || undefined,
       });
       active = session;
       // 真实 bash 执行记录（机器证据源，契约 4）+ token 用量聚合（T38/D6：message_end.assistant.usage）

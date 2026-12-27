@@ -2,7 +2,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
-import type { ModelRole } from "./types";
+import type { ModelRole, ThinkingLevel } from "./types";
 
 export interface ResolvedConfig {
   agentDir: string;
@@ -21,6 +21,9 @@ export interface ResolvedConfig {
   /** 门禁策略（契约 32）：按门禁调严松——严格度本身是代码可配置策略，「机器强制」不变（自动批准同样由引擎代码执行，模型无权放行）。
    *  缺省全部 always（现状不变）。mr=never 为高风险配置：GATE_MR 自动批准=推送+建 PR+自动合并，零人工门。 */
   gates?: GatesConfig;
+  /** 推理档位（按角色）：思考过程的成本/质量旋钮——澄清/计划/验证类轻思考，评审/实现类深思考。
+   *  缺省不配置 = 跟随 settings 全局档位（现状不变）。SDK 按模型能力 clamp。 */
+  thinking?: Partial<Record<ModelRole, ThinkingLevel>>;
   /** 门禁打回上限（防无限打回循环烧 token）：同一门禁 request_changes 超限转 stopped（软上限，--resume 可重开）。
    *  缺省 3；写错（非 ≥1 整数）警告后用默认值（对齐「配置写错不再静默」）。 */
   gateChangeBudget: number;
@@ -65,6 +68,35 @@ function normalizeGates(raw: unknown, source: string, warnings: string[]): Gates
     if (k !== "design" && k !== "prd" && k !== "mr") warnings.push(`gates.${k} 不是可配置门禁（design/prd/mr），已忽略`);
   }
   return out;
+}
+
+const THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/** thinking 归一化（用户级 < 项目级，非法值警告丢弃——「配置写错不再静默」同款纪律）：返回展开对象或空。 */
+function normalizeThinking(
+  user: unknown, userSrc: string, warnings: string[], project: unknown, projectSrc: string,
+): Partial<ResolvedConfig> {
+  const pick = (raw: unknown, src: string): Partial<Record<ModelRole, ThinkingLevel>> | undefined => {
+    if (raw === undefined) return undefined;
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      warnings.push(`thinking 配置应为对象（键=角色名），已忽略：${src}`);
+      return undefined;
+    }
+    const out: Partial<Record<ModelRole, ThinkingLevel>> = {};
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      const lv = typeof v === "string" ? v.trim().toLowerCase() : "";
+      if (!(THINKING_LEVELS as string[]).includes(lv)) {
+        warnings.push(`thinking.${k} 值无效（${String(v)}）：可用 ${THINKING_LEVELS.join("/")}，已忽略`);
+        continue;
+      }
+      out[k as ModelRole] = lv as ThinkingLevel;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  };
+  const u = pick(user, userSrc);
+  const pj = pick(project, projectSrc);
+  const merged = { ...u, ...pj };
+  return Object.keys(merged).length > 0 ? { thinking: merged } : {};
 }
 
 /** 设定 pi 数据根为 <home>/.genpi（经官方 PI_CODING_AGENT_DIR），返回 agentDir。 */
@@ -156,6 +188,7 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
     budget: typeof merged.budget === "number" ? merged.budget : defaults.budget,
     gateChangeBudget,
     models: { ...(user.value.models as object), ...(project.value.models as object) } as ResolvedConfig["models"],
+    ...normalizeThinking(user.value.thinking, join(agentDir, "settings.json"), warnings, project.value.thinking, join(projectRoot, ".genpi", "config.json")),
     ...(typeof merged.worktreeSetup === "string" && merged.worktreeSetup.trim() ? { worktreeSetup: merged.worktreeSetup.trim() } : {}),
     ...(typeof merged.persistStepSessions === "boolean" ? { persistStepSessions: merged.persistStepSessions } : {}),
     ...(() => {

@@ -219,3 +219,23 @@ describe("gateChangeBudget 门禁打回上限（2026-12-27 审查）", () => {
     expect(bad2.warnings.some((w) => w.includes("gateChangeBudget"))).toBe(true);
   });
 });
+
+describe("thinking 推理档位（契约 16 扩展·思考过程旋钮）", () => {
+  it("合法值按角色收窄；非法值警告丢弃；项目级覆盖用户级；全缺省无字段", () => {
+    const home = mkd();
+    const project = mkd();
+    try {
+      const c0 = resolveConfig(project, home);
+      expect(c0.thinking).toBeUndefined(); // 缺省：跟随 settings 全局档位，行为不变
+      mkdirSync(join(project, ".genpi"), { recursive: true });
+      writeFileSync(join(home, "settings.json"), JSON.stringify({ thinking: { implementer: "high", router: "low" } })); // agentDir 下直接是 settings.json（生产 = ~/.genpi/settings.json）
+      writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ thinking: { implementer: "medium", clarifier: "low", reviewer: "Ultra" } }));
+      const cfg = resolveConfig(project, home);
+      expect(cfg.thinking).toEqual({ implementer: "medium", router: "low", clarifier: "low" }); // 项目覆盖用户级
+      expect(cfg.warnings.some((w) => w.includes("thinking.reviewer"))).toBe(true); // Ultra 非法 → 警告丢弃
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+});
