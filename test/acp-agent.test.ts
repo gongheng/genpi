@@ -325,7 +325,8 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     expect(history).toContain('"event":"gate_request_changes"');
     expect(history).toContain('"note":"补时区"');
     expect(history).not.toContain("step_fail"); // 人工反馈≠失败
-    expect(history.match(/"from":"DESIGN","to":"GATE_DESIGN","event":"step_ok"/g)).toHaveLength(2); // DESIGN 真重跑了一次
+    expect(history.match(/"from":"DESIGN","to":"CRITIC","event":"step_ok"/g)).toHaveLength(2); // DESIGN 真重跑了一次（契约 35：DESIGN 后经 CRITIC 评审）
+    expect(history.match(/"from":"CRITIC","to":"GATE_DESIGN","event":"step_ok"/g)).toHaveLength(2);
     const run = runJson(project, runId);
     expect(run).toMatchObject({ status: "gate", currentState: "GATE_DESIGN" });
     for (const v of Object.values(run.budget)) expect(v).toBe(3);

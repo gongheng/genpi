@@ -9,6 +9,7 @@ import type { StateId } from "../types";
 const STATE_RESOURCES: Partial<Record<StateId, string[]>> = {
   CLARIFY: ["clarify.md"],
   DESIGN: ["design.md"],
+  CRITIC: ["critic.md"],
   PLAN: ["plan.md"],
   IMPLEMENT: ["implement.md", "git-workflow.md"],
   VERIFY: ["verify.md"],

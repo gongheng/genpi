@@ -4,7 +4,7 @@
 // T38：A1 验收命令强制（复合运算符审计 + pinned 覆盖）/ A2 产物存在性校验 / D6 token 用量聚合
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import type { CommandEvidence, StepEvent, StepResult, StepRunner, StepSpec, StateId } from "../types";
+import type { CommandEvidence, StepEvent, StepResult, StepRunner, StepSpec, StateId, StepRole } from "../types";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 export interface SessionLike {
@@ -139,8 +139,8 @@ function buildSessionFactory(runnerOpts: { persistStepSessions?: boolean } = {})
 
 export interface PiStepRunnerOptions {
   model?: string;
-  /** 契约 16：按角色指定模型（implementer/reviewer），缺省回落 defaultModel/model/全局默认 */
-  models?: Partial<Record<"implementer" | "reviewer", string>>;
+  /** 契约 16（扩展·节点角色化）：按角色指定模型，缺省回落 defaultModel/model/全局默认 */
+  models?: Partial<Record<StepRole, string>>;
   /** 会话当前模型解析器（如跟随交互会话 /model 切换）；优先于 model，低于角色配置 */
   defaultModel?: () => string | undefined;
   onSessionId?: (id: string) => void;

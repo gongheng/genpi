@@ -1,7 +1,7 @@
 // 防链漂移（2026-12-27 审查）：isValidState 纯函数测试面——
 // currentState 漂出链外的 run 由 drive 转 stopped 落 chain_miss，不再静默回卷 chain[0] 整链重跑
 import { describe, expect, it } from "vitest";
-import { chainFor, isValidState, PATHS } from "../src/engine/paths";
+import { chainFor, gateAutoReason, isValidState, PATHS, roleFor } from "../src/engine/paths";
 
 describe("isValidState（防链漂移）", () => {
   it("① t1 全链成员 / 门禁态 / DEBUG 修复态均合法", () => {
@@ -37,5 +37,44 @@ describe("isValidState（防链漂移）", () => {
     expect(chainFor(PATHS.feature, "t1")).toBe(PATHS.feature.states);
     expect(chainFor(PATHS.feature, undefined)).toBe(PATHS.feature.states);
     expect(chainFor(PATHS.bugfix, "t0")).toBe(PATHS.bugfix.states); // tierChains 仅 feature
+  });
+
+  it("⑤ CRITIC 上链（契约 35）：feature t1/t2 在 DESIGN 与 GATE_DESIGN 之间；t0/bugfix 无评审", () => {
+    const chain = chainFor(PATHS.feature, "t1");
+    expect(chain.indexOf("CRITIC")).toBe(chain.indexOf("DESIGN") + 1);
+    expect(chain[chain.indexOf("CRITIC") + 1]).toBe("GATE_DESIGN");
+    expect(isValidState(PATHS.feature, "t1", "CRITIC")).toBe(true);
+    expect(isValidState(PATHS.feature, "t0", "CRITIC")).toBe(false); // t0 短链无评审
+    expect(chainFor(PATHS.bugfix, undefined).includes("CRITIC")).toBe(false);
+  });
+});
+
+describe("roleFor 节点角色（契约 16 扩展·节点角色化）", () => {
+  it("状态 → 角色映射：实现/审查异构，澄清/设计/计划/验证各司其职；未列出回落 undefined", () => {
+    expect(roleFor("IMPLEMENT")).toBe("implementer");
+    expect(roleFor("FIX")).toBe("implementer");
+    expect(roleFor("REVIEW")).toBe("reviewer");
+    expect(roleFor("CRITIC")).toBe("reviewer"); // 评审同 reviewer 角色（可配异构模型制衡实现）
+    expect(roleFor("CLARIFY")).toBe("clarifier");
+    expect(roleFor("DESIGN")).toBe("designer");
+    expect(roleFor("PLAN")).toBe("planner");
+    expect(roleFor("VERIFY")).toBe("verifier");
+    expect(roleFor("RESEARCH")).toBeUndefined();
+    expect(roleFor("EXECUTE")).toBeUndefined();
+    expect(roleFor("DEBUG")).toBeUndefined();
+  });
+});
+
+describe("gateAutoReason critic 档（契约 35）", () => {
+  const g = { design: "critic" as const };
+  it("通过即自动批准；T2 高风险仍人审；无裁决降级人工；其余档位不受影响", () => {
+    expect(gateAutoReason("GATE_DESIGN", g, "t1", "pass")).toBe("gates.design=critic 且 critic 通过");
+    expect(gateAutoReason("GATE_DESIGN", g, undefined, "pass")).toBe("gates.design=critic 且 critic 通过");
+    expect(gateAutoReason("GATE_DESIGN", g, "t2", "pass")).toBeNull(); // T2 批准权在人
+    expect(gateAutoReason("GATE_DESIGN", g, "t1", "blocked")).toBeNull(); // blocked 不会到门禁，防御性兜底
+    expect(gateAutoReason("GATE_DESIGN", g, "t1", undefined)).toBeNull(); // 旧 run 续跑 / critic.md 缺失
+    expect(gateAutoReason("GATE_MR", g, "t1", "pass")).toBeNull(); // 只影响 GATE_DESIGN
+    expect(gateAutoReason("GATE_DESIGN", { design: "t2only" }, "t1", "pass")).toContain("t2only"); // 原档位行为不变
+    expect(gateAutoReason("GATE_DESIGN", { design: "never" }, "t2", undefined)).toBe("gates.design=never");
   });
 });
