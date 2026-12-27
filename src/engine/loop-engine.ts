@@ -5,7 +5,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { ResolvedConfig } from "../config";
 import type { EngineEvent, GateDecision, PathId, RunId, RunRecord, StateId, StepEvent, StepResult, StepRunner, StepSpec, Tier } from "../types";
 import type { Ledger } from "./ledger";
-import { chainFor, gateAutoReason, PATHS, type PathDef } from "./paths";
+import { chainFor, gateAutoReason, isValidState, PATHS, type PathDef } from "./paths";
 import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, tick } from "./tasks";
 import { ARTIFACT_FILE, artifactDefect } from "./artifacts";
 import { masksExitCode } from "../agent/step-runner";
@@ -185,6 +185,10 @@ export class LoopEngine {
     // 否则 resume 一个已终态且 worktree 已被 clean 的 run 会先白建 worktree+分支再抛「不可恢复」；
     // needsSetup（上次引导中断/失败）同样进入：重试引导而非带着缺失 deps 烧预算
     if (def.needsWorktree && (rec.needsSetup || !rec.worktree || !existsSync(rec.worktree))) {
+      // 引导连续失败 ≥3：resume 上屏强提醒（配置问题重试无益）——软处理：仍按指示重试，成功即清零（2026-12-27 审查）
+      if ((rec.setupFailures ?? 0) >= 3) {
+        this.#emit({ type: "run_warning", runId, note: `依赖引导已连续失败 ${rec.setupFailures} 次——请检查 .genpi/config.json 的 worktreeSetup（本次仍按指示重试，成功即清零计数）` });
+      }
       rec.worktree = undefined;
       try {
         if (await this.#ensureRunWorktree(runId, runDir, rec, def)) return; // 引导又被中断：已置 stopped
@@ -203,10 +207,12 @@ export class LoopEngine {
       }
       // stopped 停在门禁态同样重开（契约 19：转 stopped 可续跑，v1.8 修正与提示语/README 的一致性）
       rec.status = "gate";
+      rec.gateSinceTs = now();
       await this.deps.ledger.writeRun(runDir, rec);
       const gate = def.gates[rec.currentState];
       const preview =
         gate?.artifact === "mr" && rec.worktree ? await this.deps.git.mrPreview(rec.worktree, rec.baseSha) : undefined;
+      const rounds = rec.gateRounds?.[rec.currentState] ?? 0; // 重开同样带轮次（与 drive 门禁分支一致，防 cap-stopped 后重开信息丢失）
       this.#emit({
         type: "gate_opened",
         runId,
@@ -214,6 +220,7 @@ export class LoopEngine {
         artifactPath: gate?.artifact === "mr" ? "MR 变更摘要" : join(basename(runDir), gate?.artifact ?? ""),
         ...(preview ? { preview } : {}),
         ...(gate?.artifact === "mr" ? { consequence: gateMrConsequence(rec.tier, preview) } : {}), // 交互 P1：同 drive 门禁分支
+        ...(rounds > 0 ? { rounds, roundsCap: this.deps.config.gateChangeBudget } : {}),
       });
       return; // 重新摆上 GATE，继续死等 decide
     }
@@ -233,12 +240,25 @@ export class LoopEngine {
     await this.deps.ledger.appendHistory(runDir, { ts: now(), from: rec.currentState, to: rec.currentState, event: `gate_${d.kind}`, note: d.note });
     if (d.kind === "reject") {
       rec.status = "rejected";
+      rec.gateSinceTs = undefined;
       await this.deps.ledger.writeRun(runDir, rec);
       await this.#logConversation(runId, rec.path, rec.request, "rejected", "人工终止（产物保留）");
       this.#emit({ type: "run_done", runId, summary: "人工终止（产物保留）", ...(this.runUsage.get(runId) ? { usage: this.runUsage.get(runId) } : {}) });
       return;
     }
     if (d.kind === "request_changes") {
+      // 打回软上限（2026-12-27 审查：打回不扣 budget 是全机唯一无界循环）：超限不再直接重跑，
+      // 转 stopped 可续——人的控制权保留（每次再打回需显式 resume，摩擦即止损；approve/reject/s 不受限）
+      const rounds = (rec.gateRounds?.[rec.currentState] ?? 0) + 1;
+      rec.gateRounds = { ...(rec.gateRounds ?? {}), [rec.currentState]: rounds };
+      rec.gateSinceTs = undefined;
+      if (rounds > this.deps.config.gateChangeBudget) {
+        rec.status = "stopped";
+        await this.deps.ledger.writeRun(runDir, rec);
+        await this.deps.ledger.appendHistory(runDir, { ts: now(), from: rec.currentState, to: rec.currentState, event: "gate_change_cap", note: `${rec.currentState} 打回 ${rounds} 次超上限 ${this.deps.config.gateChangeBudget}——转 stopped（--resume 重开门禁，可继续打回或批准）` });
+        this.#emit({ type: "run_stopped", runId, reason: `${rec.currentState} 打回已达上限（${rounds}/${this.deps.config.gateChangeBudget}）——run 转 stopped；--resume 可重开门禁` });
+        return;
+      }
       rec.currentState = gate.requestChangesTo; // 不扣 budget（人工反馈≠失败）
       rec.status = "active";
       await this.deps.ledger.writeRun(runDir, rec);
@@ -247,6 +267,7 @@ export class LoopEngine {
     }
     // approve
     if (rec.currentState === "GATE_MR") await this.#approveMr(runDir, rec); // 契约 31：推送/建 PR/批准即合并（人工与策略自动共用路径）
+    rec.gateSinceTs = undefined;
     rec.currentState = gate.approveTo;
     rec.status = "active";
     await this.deps.ledger.writeRun(runDir, rec);
@@ -326,6 +347,7 @@ export class LoopEngine {
       this.deps.runner.abort?.();
     }
     rec.status = "stopped";
+    rec.gateSinceTs = undefined; // 离开 gate 态即清：终态/搁置 run 不留死数据（防统计把 stop 后时间算进停车时长）
     await this.deps.ledger.writeRun(runDir, rec);
     await this.deps.ledger.appendHistory(runDir, { ts: now(), from: rec.currentState, to: rec.currentState, event: "stopped", note: reason });
     await this.#logConversation(runId, rec.path, rec.request, "stopped", reason);
@@ -340,6 +362,7 @@ export class LoopEngine {
     const rec = await this.deps.ledger.readRun(runDir);
     if (rec.status !== "stopped") throw new Error(`run ${runId} 状态 ${rec.status} 不可丢弃（仅搁置 run 可终态化）`);
     rec.status = "rejected";
+    rec.gateSinceTs = undefined;
     await this.deps.ledger.writeRun(runDir, rec);
     await this.deps.ledger.appendHistory(runDir, { ts: now(), from: rec.currentState, to: rec.currentState, event: "discarded", note: reason });
     await this.#logConversation(runId, rec.path, rec.request, "rejected", reason);
@@ -385,6 +408,7 @@ export class LoopEngine {
           return true;
         }
         rec.needsSetup = s.code === 0 ? undefined : true; // 失败也记：resume 重试而非白烧 VERIFY 预算
+        rec.setupFailures = s.code === 0 ? undefined : (rec.setupFailures ?? 0) + 1; // 连续失败计数（成功清零）：resume ≥3 强提醒
         await this.deps.ledger.writeRun(runDir, rec);
         await this.deps.ledger.appendHistory(runDir, {
           ts: now(),
@@ -406,6 +430,7 @@ export class LoopEngine {
   /** worktree 补建失败：置 stopped（防孤儿 active 卡死后续 start）+ 落史 + run_stopped，留 --resume 出路。 */
   async #stopForWorktreeFailure(runId: RunId, runDir: string, rec: RunRecord, e: unknown): Promise<void> {
     rec.status = "stopped";
+    rec.setupFailures = (rec.setupFailures ?? 0) + 1; // worktree 建失败同入连续失败计数（resume ≥3 强提醒）
     await this.deps.ledger.writeRun(runDir, rec);
     await this.deps.ledger.appendHistory(runDir, { ts: now(), from: rec.currentState, to: rec.currentState, event: "worktree_failed", note: String(e).slice(0, 160) });
     this.#emit({ type: "run_stopped", runId, reason: "worktree 创建失败（run 已转 stopped，修复后可 --resume 续跑）" });
@@ -440,6 +465,16 @@ export class LoopEngine {
     const chain = chainFor(def, rec.tier); // 契约 20：tier 决定链变体（缺省 t1 全链；旧 run 无 tier 同样回退）
     while (rec.status === "active" && this.#isCurrentDrive(token)) { // 代际检查：被 resume 取代的旧 drive 不再推进
       const state = rec.currentState;
+      // 防链漂移（2026-12-27 审查）：状态不在当前 tier 链/门禁表/DEBUG 修复态 = 台账与链定义不一致
+      // （tier 变化 / 版本升级改链 / 手工编辑）——旧实现 chain.indexOf=-1 静默回卷 chain[0] 整链重跑且预算被成功重置。
+      // 快速失败：转 stopped 落史留 resume 出路，不带病推进
+      if (!isValidState(def, rec.tier, state)) {
+        rec.status = "stopped";
+        await this.deps.ledger.writeRun(runDir, rec);
+        await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: state, event: "chain_miss", note: `状态 ${state} 不在 ${rec.path}(${rec.tier ?? "t1"}) 链上——防回卷停 run，检查 tier/版本后可 --resume` });
+        this.#emit({ type: "run_stopped", runId, reason: `状态 ${state} 与路径链不一致（防整链重跑），run 转 stopped——可 --resume；持续出现请检查 tier/版本` });
+        return;
+      }
       this.#emit({ type: "state_entered", runId, state });
 
       if (state === "INIT") {
@@ -480,13 +515,15 @@ export class LoopEngine {
           continue;
         }
         rec.status = "gate"; // 契约 3：死等 decide，模型不能自我放行
+        rec.gateSinceTs = now(); // 停车可见性：decide 任一决议即清（统计/前端提示用）
         await this.deps.ledger.writeRun(runDir, rec);
         const artifactPath = gate.artifact === "mr" ? "MR 变更摘要" : join(basename(runDir), gate.artifact);
         const preview = gate.artifact === "mr" && rec.worktree ? await this.deps.git.mrPreview(rec.worktree, rec.baseSha) : undefined;
         // 交互 P1：批准后果默认随门禁块可见（契约 31 后 a=合并，此前后果只在 p 预览里）；T2/大变更追加风险标注
         const consequence = gate.artifact === "mr" ? gateMrConsequence(rec.tier, preview) : undefined;
-        await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: state, event: "gate_opened", note: gate.artifact });
-        this.#emit({ type: "gate_opened", runId, gate: state, artifactPath, ...(preview ? { preview } : {}), ...(consequence ? { consequence } : {}) });
+        const rounds = rec.gateRounds?.[state] ?? 0; // 打回轮次随门禁块可见（防无限打回循环）
+        await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: state, event: "gate_opened", note: rounds > 0 ? `${gate.artifact}（打回 ${rounds}/${this.deps.config.gateChangeBudget}）` : gate.artifact });
+        this.#emit({ type: "gate_opened", runId, gate: state, artifactPath, ...(preview ? { preview } : {}), ...(consequence ? { consequence } : {}), ...(rounds > 0 ? { rounds, roundsCap: this.deps.config.gateChangeBudget } : {}) });
         return;
       }
       // 工作态（IMPLEMENT 逐任务循环，其余单步）

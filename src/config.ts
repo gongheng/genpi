@@ -19,6 +19,9 @@ export interface ResolvedConfig {
   /** 门禁策略（契约 32）：按门禁调严松——严格度本身是代码可配置策略，「机器强制」不变（自动批准同样由引擎代码执行，模型无权放行）。
    *  缺省全部 always（现状不变）。mr=never 为高风险配置：GATE_MR 自动批准=推送+建 PR+自动合并，零人工门。 */
   gates?: GatesConfig;
+  /** 门禁打回上限（防无限打回循环烧 token）：同一门禁 request_changes 超限转 stopped（软上限，--resume 可重开）。
+   *  缺省 3；写错（非 ≥1 整数）警告后用默认值（对齐「配置写错不再静默」）。 */
+  gateChangeBudget: number;
   /** 配置来源问题（解析失败被忽略的文件）：TUI/CLI 必须显式告知——静默用默认值曾让用户的 budget/models 全部失效而不知情（2026-12-06 审查） */
   warnings: string[];
 }
@@ -128,6 +131,7 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
     branchPrefix: "feature/",
     worktreeDir: ".worktrees/",
     budget: 3,
+    gateChangeBudget: 3,
     models: {},
     warnings: [],
   };
@@ -135,12 +139,19 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
   const project = readJson(join(projectRoot, ".genpi", "config.json"));
   const warnings = [user.warning, project.warning].filter((w): w is string => w !== undefined);
   const merged = { ...defaults, ...user.value, ...project.value } as Partial<ResolvedConfig> & { models?: ResolvedConfig["models"] };
+  let gateChangeBudget = defaults.gateChangeBudget;
+  if (merged.gateChangeBudget !== undefined) {
+    const v = merged.gateChangeBudget;
+    if (typeof v === "number" && Number.isInteger(v) && v >= 1) gateChangeBudget = v;
+    else warnings.push(`gateChangeBudget 应为 ≥1 的整数，已用默认值 ${defaults.gateChangeBudget}：${String(v)}`);
+  }
   return {
     agentDir,
     mrTarget: merged.mrTarget ?? defaults.mrTarget,
     branchPrefix: merged.branchPrefix ?? defaults.branchPrefix,
     worktreeDir: merged.worktreeDir ?? defaults.worktreeDir,
     budget: typeof merged.budget === "number" ? merged.budget : defaults.budget,
+    gateChangeBudget,
     models: { ...(user.value.models as object), ...(project.value.models as object) } as ResolvedConfig["models"],
     ...(typeof merged.worktreeSetup === "string" && merged.worktreeSetup.trim() ? { worktreeSetup: merged.worktreeSetup.trim() } : {}),
     ...(typeof merged.persistStepSessions === "boolean" ? { persistStepSessions: merged.persistStepSessions } : {}),

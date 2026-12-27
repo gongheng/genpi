@@ -69,3 +69,29 @@ describe("RunQueue（契约 33）", () => {
     expect(parsed.items).toHaveLength(1);
   });
 });
+
+describe("RunQueue 失败重投（2026-12-27 审查：防饿死 + 防重投回环）", () => {
+  it("⑥ requeueFront 放回队首：id/ts 不变，插队不淘汰后续项", async () => {
+    const f = mkfile();
+    const q = new RunQueue(f);
+    const a = await q.push("甲", { path: "feature", reason: "r", by: "model" });
+    const b = await q.push("乙", { path: "bugfix", reason: "r", by: "prefix" });
+    const taken = await q.takeNext(); // 甲被取出
+    expect(taken?.id).toBe(a.id);
+    await q.requeueFront({ ...taken!, failCount: 1 }); // 启动失败 → 放回队首
+    expect((await q.list()).map((i) => i.id)).toEqual([a.id, b.id]);
+    const again = await q.takeNext();
+    expect(again?.failCount).toBe(1); // 计数随项持久化
+    expect(again?.ts).toBe(a.ts); // 原时间戳保留
+  });
+
+  it("⑦ requeueFront 空队列亦可放回；对已存在同 id 项去重（last-writer-wins 容错）", async () => {
+    const f = mkfile();
+    const q = new RunQueue(f);
+    const a = await q.push("甲", { path: "feature", reason: "r", by: "model" });
+    await q.requeueFront({ ...a, failCount: 2 }); // 队列空（项未被取出）→ 去重后仍单份
+    const items = await q.list();
+    expect(items).toHaveLength(1);
+    expect(items[0]?.failCount).toBe(2);
+  });
+});

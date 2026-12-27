@@ -74,6 +74,15 @@ export function chainFor(def: PathDef, tier?: Tier): StateId[] {
   return def.tierChains?.[tier ?? "t1"] ?? def.states;
 }
 
+/** run 状态合法性（防链漂移，纯函数测试面）：currentState 必须在当前 tier 链、门禁表或 DEBUG 修复态（def.debugTo）中。
+ *  背景（2026-12-27 审查）：resume 时 tier 变化 / 版本升级改链 / 手工编辑台账会让 currentState 漂出链外，
+ *  旧实现 chain.indexOf(state)=-1 静默回卷 chain[0] 整链重跑且预算被成功重置——校验不过由引擎转 stopped 落史。 */
+export function isValidState(def: PathDef, tier: Tier | undefined, state: StateId): boolean {
+  if (def.gates[state]) return true;
+  if (state === "DEBUG" && def.debugTo) return true;
+  return chainFor(def, tier).includes(state);
+}
+
 /** 门禁策略判定（契约 32，纯函数测试面）：返回非空串 = 按策略自动批准（值即落史理由）；null = 人工门禁（现状死等 decide）。
  *  「模型无权自我放行」的不变量不破：自动批准由引擎代码按用户配置的机器策略执行，与模型输出无关。
  *  GATE_DESIGN 三级（t2only=仅 T2 高风险人工审）；GATE_PRD/GATE_MR 两级。缺省 always（现状不变）。 */

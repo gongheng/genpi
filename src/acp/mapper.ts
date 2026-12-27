@@ -170,7 +170,10 @@ export function mapEngineEvent(e: EngineEvent, ctx: MapContext): { updates: Sess
       return { updates: [msg(`❓ ${e.text}\n（直接回复本消息即可；模板题可整段复制修改后发回）`)], stop: "question" };
     case "gate_opened":
       return {
-        updates: [msg(renderGateBlock({ gate: e.gate, artifact: `${e.artifactPath}${gateMetaNote(ctx.projectRoot, e.artifactPath)}`, ...(e.consequence ? { consequence: e.consequence } : {}) }, !ctx.gateTaught))], // 交互 P1：后果默认可见
+        updates: [
+          msg(renderGateBlock({ gate: e.gate, artifact: `${e.artifactPath}${gateMetaNote(ctx.projectRoot, e.artifactPath)}`, ...(e.consequence ? { consequence: e.consequence } : {}) }, !ctx.gateTaught)), // 交互 P1：后果默认可见
+          ...(e.rounds ? [msg(`⏱ 该门禁已打回 ${e.rounds}/${e.roundsCap ?? 3} 次——再次打回超限将转 stopped（可「继续」重开门禁）`)] : []), // 防无限打回：轮次随块可见（2026-12-27 审查）
+        ],
         stop: "gate",
       };
     case "run_done":

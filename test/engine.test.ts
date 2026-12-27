@@ -52,6 +52,7 @@ function makeWorld(handler: FakeRunner["handler"], request = "加定时发布", 
     branchPrefix: "feature/",
     worktreeDir: ".worktrees/",
     budget: 3,
+    gateChangeBudget: 3,
     models: {},
     warnings: [],
   };
@@ -1399,5 +1400,98 @@ describe("交互 P1（GATE_MR 后果分级 + 批量问答）", () => {
     expect(splitBatchAnswer("甲\n乙", 2)).toEqual(["甲", "乙"]); // 行切分
     expect(splitBatchAnswer("就一段", 3)).toEqual(["就一段", "就一段", "就一段"]); // 凑不齐：整段给每问（宁重复不丢信息）
     expect(splitBatchAnswer("单问", 1)).toEqual(["单问"]);
+  });
+});
+
+describe("防死循环加固（2026-12-27 审查）", () => {
+  it("⑪ 门禁打回软上限：同一门禁 request_changes 超 gateChangeBudget 转 stopped（防无限打回循环烧 token）", async () => {
+    const w = makeWorld(() => ({ result: ok() }), "加定时发布", { config: { gateChangeBudget: 1 } });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    // 第 1 次打回（≤上限 1）：正常重跑回 DESIGN，轮次落账
+    await engine.decide(runId, { kind: "request_changes", note: "r1" });
+    expect(w.events.filter((e) => e.type === "gate_opened")).toHaveLength(2);
+    const opened = w.events.filter((e) => e.type === "gate_opened")[1] as { rounds?: number; roundsCap?: number };
+    expect(opened.rounds).toBe(1); // 轮次随门禁块事件可见
+    expect(opened.roundsCap).toBe(1);
+    // 第 2 次打回（>上限）：不再重跑，转 stopped（软上限：--resume 可重开门禁）
+    await engine.decide(runId, { kind: "request_changes", note: "r2" });
+    expect(w.events.at(-1)).toMatchObject({ type: "run_stopped" });
+    const runDir = join(w.projectRoot, ".genpi", "runs", runId);
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    expect(run.status).toBe("stopped");
+    expect(run.gateRounds.GATE_DESIGN).toBe(2);
+    const history = readFileSync(join(runDir, "phase-history.jsonl"), "utf8");
+    expect(history).toContain("gate_change_cap");
+    // resume 重开门禁：approve/reject/s 不受限——人的控制权保留，可走完
+    await engine.resume(runId);
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_DESIGN" });
+    await engine.decide(runId, { kind: "approve" });
+    await engine.decide(runId, { kind: "approve" });
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+  });
+
+  it("⑫b gate 态 stop：gateSinceTs 一并清零（终态 run 不留死数据）", async () => {
+    const w = makeWorld(() => ({ result: ok() }));
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request); // 停在 GATE_DESIGN
+    const runDir = join(w.projectRoot, ".genpi", "runs", runId);
+    let run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    expect(typeof run.gateSinceTs).toBe("string"); // 停车时刻已记
+    await engine.stop(runId, "自审用例");
+    run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    expect(run.status).toBe("stopped");
+    expect(run.gateSinceTs).toBeUndefined();
+  });
+
+  it("⑫ 状态漂出链：拒绝回卷整链重跑，转 stopped 落 chain_miss（防 indexOf=-1 静默重跑）", async () => {
+    const w = makeWorld(() => ({ result: ok() }));
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request); // 停在 GATE_DESIGN
+    // 模拟台账与链不一致（tier 改动 / 版本升级改链 / 手工编辑）：DESIGN 不在 t0 短链上
+    const runDir = join(w.projectRoot, ".genpi", "runs", runId);
+    const rec = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    rec.tier = "t0";
+    rec.currentState = "DESIGN";
+    rec.status = "active";
+    writeFileSync(join(runDir, "run.json"), JSON.stringify(rec, null, 2));
+    await engine.resume(runId);
+    expect(w.events.at(-1)).toMatchObject({ type: "run_stopped" });
+    const history = readFileSync(join(runDir, "phase-history.jsonl"), "utf8");
+    expect(history).toContain("chain_miss");
+    const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    expect(run.status).toBe("stopped");
+    // 已完成的推进不被伪造：IMPLEMENT 从未被驱动（无链外重跑）
+    expect(w.runner.calls.some((c) => c.state === "IMPLEMENT")).toBe(false);
+  });
+
+  it("⑬ 依赖引导失败计入 setupFailures，成功即清零（resume ≥3 强提醒的计数基础）", async () => {
+    const w = makeWorld((spec) => (spec.state === "VERIFY" ? { result: fail } : { result: ok() }), "加定时发布", { config: { budget: 1, worktreeSetup: "npm ci" } });
+    const engine = new LoopEngine(w.deps);
+    // 引导恒失败：start 记 1 次（告警不阻塞），走到 GATE_DESIGN
+    w.deps.git.setup = async () => ({ code: 1, out: "E404" });
+    const runId = await engine.start("feature", w.request);
+    const runDir = join(w.projectRoot, ".genpi", "runs", runId);
+    let run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    expect(run.setupFailures).toBe(1);
+    expect(run.needsSetup).toBe(true);
+    // 批准过设计门 → VERIFY 失败 budget(1) 耗尽 → 停在非门禁态（resume 才会重试引导）
+    await engine.decide(runId, { kind: "approve" });
+    expect(w.events.some((e) => e.type === "run_stopped")).toBe(true);
+    // 连续 resume：每次重试引导失败计数 +1（VERIFY 仍败，budget 0 停 run）
+    await engine.resume(runId);
+    await engine.resume(runId);
+    run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    expect(run.setupFailures).toBe(3);
+    // ≥3 后 resume 上屏强提醒
+    w.events.length = 0;
+    await engine.resume(runId);
+    expect(w.events.some((e) => e.type === "run_warning" && (e as { note: string }).note.includes("连续失败"))).toBe(true);
+    // 引导成功：计数清零（软处理——仍按指示重试，不夺走续跑出路）
+    w.deps.git.setup = async () => ({ code: 0, out: "" });
+    w.events.length = 0;
+    await engine.resume(runId);
+    run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
+    expect(run.setupFailures).toBeUndefined();
   });
 });

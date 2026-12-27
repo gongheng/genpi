@@ -199,3 +199,22 @@ describe("resolveProjectRoot（子目录启动不再误判「无 git」，2026-1
     expect(resolveProjectRoot(plain)).toEqual({ projectRoot: plain, fromSubdir: false });
   });
 });
+
+describe("gateChangeBudget 门禁打回上限（2026-12-27 审查）", () => {
+  it("⑫ 缺省 3；合法值生效；非 ≥1 整数警告并用默认值", () => {
+    const home = mkd();
+    const project = mkd();
+    expect(resolveConfig(project, join(home, ".genpi")).gateChangeBudget).toBe(3);
+    mkdirSync(join(project, ".genpi"), { recursive: true });
+    writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ gateChangeBudget: 5 }));
+    expect(resolveConfig(project, join(home, ".genpi")).gateChangeBudget).toBe(5);
+    writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ gateChangeBudget: 0 }));
+    const bad = resolveConfig(project, join(home, ".genpi"));
+    expect(bad.gateChangeBudget).toBe(3);
+    expect(bad.warnings.some((w) => w.includes("gateChangeBudget"))).toBe(true);
+    writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ gateChangeBudget: "很多" }));
+    const bad2 = resolveConfig(project, join(home, ".genpi"));
+    expect(bad2.gateChangeBudget).toBe(3);
+    expect(bad2.warnings.some((w) => w.includes("gateChangeBudget"))).toBe(true);
+  });
+});

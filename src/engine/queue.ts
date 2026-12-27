@@ -25,6 +25,9 @@ export interface QueuedRequest {
   ts: string;
   /** 路由结果快照（入队时定档，消费时零路由成本与零再判定） */
   route: QueuedRoute;
+  /** 启动失败连续计数（2026-12-27 审查）：失败重投放回队首时 +1，≥上限即移除不再重投——
+   *  防「取出→失败→放回」变新死循环（重投修复饿死必须自带防回环） */
+  failCount?: number;
 }
 
 /** 单写者假设（对齐台账单活跃锁的粒度）：队列文件由单个 genpi 前端进程读写（TUI 或 ACP 之一活跃），
@@ -62,6 +65,12 @@ export class RunQueue {
     if (next.length === items.length) return false;
     await this.#write(next);
     return true;
+  }
+
+  /** 失败重投（放回 FIFO 头部，id/ts/路由快照不变）：封顶移除由消费方负责（failCount 语义见接口注释）。 */
+  async requeueFront(item: QueuedRequest): Promise<void> {
+    const items = await this.list();
+    await this.#write([item, ...items.filter((i) => i.id !== item.id)]);
   }
 
   /** 取出最旧一项（FIFO 头部）。 */

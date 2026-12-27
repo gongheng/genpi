@@ -15,7 +15,7 @@ import { markTuiStarted } from "../safety";
 import { bootstrap } from "../engine/bootstrap";
 import { isResumable } from "../engine/ledger";
 import { fmtUsage } from "../engine/loop-engine";
-import { RunQueue, type QueuedRoute } from "../engine/queue";
+import { RunQueue, type QueuedRequest, type QueuedRoute } from "../engine/queue";
 import { UPGRADE_TOOL_NAME, chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
 import { applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome } from "./screens";
 
@@ -375,7 +375,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         break;
       case "gate_opened":
         endStreamWidget();
-        handleGate(e.gate, e.artifactPath, e.preview, e.consequence); // 交互 P1：后果随门禁块默认可见
+        handleGate(e.gate, e.artifactPath, e.preview, e.consequence, e.rounds, e.roundsCap); // 交互 P1：后果随门禁块默认可见；打回轮次随块可见（防无限打回）
         break;
       case "run_done":
         endStreamWidget();
@@ -411,14 +411,15 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   let gatePreviewText: () => string = () => "（无预览）";
   let gateTaught = false; // 首门禁带 a/c/r/p 教学，此后 1 行化（T26）
 
-  function handleGate(gate: string, artifactPath: string, preview?: string, consequence?: string): void {
+  function handleGate(gate: string, artifactPath: string, preview?: string, consequence?: string, rounds?: number, roundsCap?: number): void {
     phase = "gate";
-    status(`${currentPath} · ${gate} · 等待审批`);
+    status(`${currentPath} · ${gate} · 等待审批${rounds ? ` · 已打回 ${rounds}/${roundsCap ?? 3}` : ""}`);
     gatePreviewText = () => preview ?? artifactPreview(opts.projectRoot, artifactPath);
     const meta = gateMetaNote(opts.projectRoot, artifactPath);
     // 不倒产物正文（防刷屏）；预览由 p 拉取；首门禁两行含教学，后续一行（T26）；GATE_MR 后果行默认可见（交互 P1）
     say(renderGateBlock({ gate, artifact: `${artifactPath}${meta}`, ...(consequence ? { consequence } : {}) }, !gateTaught));
     gateTaught = true;
+    if (rounds) say(`⏱ 该门禁已打回 ${rounds}/${roundsCap ?? 3} 次——再次打回超限将转 stopped（--resume 可重开门禁）`);
   }
 
   function decide(d: GateDecision): void {
@@ -482,7 +483,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
 
   /** 路由结果 → 工作 run（beginRun 与队列消费共用，契约 33）：路线行上屏 + 后台启动引擎。
    *  justRouted 仅即时路由为真（JIT 直答提示只该在判定当下给，队列消费时不重复提示）。 */
-  function startWorkRun(request: string, route: QueuedRoute, justRouted: boolean): void {
+  function startWorkRun(request: string, route: QueuedRoute, justRouted: boolean, onStartFail?: (e: unknown) => void): void {
     currentPath = route.path;
     const jitHint =
       justRouted && (route.path === "research" || route.path === "prd") && isQuestionShaped(request)
@@ -509,6 +510,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         phase = "idle";
         status(undefined);
         routingBuffer = []; // 启动失败：缓冲随错丢弃（错误已上屏）
+        onStartFail?.(e); // 队列消费路径：失败重投 + 封顶（pumpQueue 注入）
       });
   }
 
@@ -527,10 +529,30 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     pumping = true;
     try {
       say(`▶ 队列接续：「${next.route.title ?? cutBoundary(next.text, 24)}」`);
-      startWorkRun(next.text, next.route, false);
+      startWorkRun(next.text, next.route, false, () => handleQueueStartFail(next));
     } finally {
       pumping = false;
     }
+  }
+  // 队列失败重投（2026-12-27 审查：engine.start 失败后队列饿死）+ 封顶（防「取出→失败→放回」新死循环）：
+  // 连续 QUEUE_START_FAIL_CAP 次启动失败即移除弃投；项已被 takeNext 取出，超限路径天然「不再重投」
+  const QUEUE_START_FAIL_CAP = 2;
+  function handleQueueStartFail(item: QueuedRequest): void {
+    void (async () => {
+      const fc = (item.failCount ?? 0) + 1;
+      if (fc >= QUEUE_START_FAIL_CAP) {
+        say(`✖ 队列项「${cutBoundary(item.text, 24)}」连续 ${fc} 次启动失败，已移出队列不再重投（需求原文见聊天流回显）`);
+        return;
+      }
+      try {
+        await runQueue.requeueFront({ ...item, failCount: fc });
+      } catch (e) {
+        say(`⚠ 队列重投失败（该项已丢弃）：${String(e)}`);
+        return;
+      }
+      say(`⚠ 队列项启动失败（第 ${fc}/${QUEUE_START_FAIL_CAP} 次），已放回队首稍后重试`);
+      setTimeout(() => { if (phase === "idle" && !currentRunId) void pumpQueue(); }, 1500);
+    })();
   }
 
   /** 契约 33：运行/门禁期前缀输入（1-5）入队——不再路由（前缀即路径），run 结束后自动接续。 */

@@ -80,7 +80,7 @@ export type EngineEvent =
   | { type: "step_tool_end"; runId: RunId; state: StateId; id: string; name: string; isError: boolean; result: unknown }
   | { type: "agent_question"; runId: RunId; text: string }
   | { type: "step_finished"; runId: RunId; state: StateId; ok: boolean; /** 步末摘要（T26 聊天流一行化）；aborted 步无摘要由 run_stopped 报 */ summary?: string; aborted?: boolean; /** 本步落盘产物（T34：聊天摘要指路用） */ artifacts?: string[]; /** 本步 token 用量（T38/D6） */ usage?: { input: number; output: number } }
-  | { type: "gate_opened"; runId: RunId; gate: StateId; artifactPath: string; /** 门禁审批对象预览（GATE_MR 为变更摘要；文件型门禁缺省由 TUI 读文件） */ preview?: string; /** 批准后果说明（交互 P1：GATE_MR 默认门禁块可见——批准=推送/建 PR/自动合并；T2/大变更追加风险标注） */ consequence?: string }
+  | { type: "gate_opened"; runId: RunId; gate: StateId; artifactPath: string; /** 门禁审批对象预览（GATE_MR 为变更摘要；文件型门禁缺省由 TUI 读文件） */ preview?: string; /** 批准后果说明（交互 P1：GATE_MR 默认门禁块可见——批准=推送/建 PR/自动合并；T2/大变更追加风险标注） */ consequence?: string; /** 门禁已打回轮次（防无限打回循环）：>0 时门禁块/footer 显示 N/cap */ rounds?: number; /** 打回上限（config.gateChangeBudget，缺省 3） */ roundsCap?: number }
   | { type: "gate_resolved"; runId: RunId; gate: StateId; decision: GateDecision }
   | { type: "budget_changed"; runId: RunId; state: StateId; remaining: number }
   | { type: "run_stopped"; runId: RunId; reason: string }
@@ -97,6 +97,12 @@ export interface RunRecord {
   tier?: Tier;
   /** 依赖引导未完成（中断/失败）：resume 时重试 setup 而非带着缺失 deps 烧 VERIFY 预算（日常手感#2） */
   needsSetup?: boolean;
+  /** 门禁打回轮次（防无限打回循环烧 token）：request_changes 递增，超 gateChangeBudget 转 stopped（软上限，可续） */
+  gateRounds?: Record<string, number>;
+  /** 门禁停车时刻（停车可见性/统计）：decide 任一决议即清 */
+  gateSinceTs?: string;
+  /** 依赖引导连续失败计数（≥3 resume 上屏强提醒；成功即清零） */
+  setupFailures?: number;
   request: string;
   status: "active" | "gate" | "stopped" | "done" | "rejected";
   currentState: StateId;
