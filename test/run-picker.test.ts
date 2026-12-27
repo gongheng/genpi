@@ -56,12 +56,15 @@ describe("/genpi-runs genpi run 选择器", () => {
   it("动作表：仅可续跑 run 有「继续运行」；所有 run 都能查看详情/转移史/产物位置", () => {
     for (const status of ["active", "gate", "stopped"] as const) {
       const ids = runActionOptions(makeRun("r", { status })).map((a) => a.id);
-      expect(ids).toEqual(["resume", "detail", "log", "artifacts", "cancel"]);
+      expect(ids).toEqual(["resume", "adopt", "detail", "log", "artifacts", "cancel"]);
     }
     for (const status of ["done", "rejected"] as const) {
       const ids = runActionOptions(makeRun("r", { status })).map((a) => a.id);
-      expect(ids).toEqual(["detail", "log", "artifacts", "cancel"]);
+      expect(ids).toEqual(["adopt", "detail", "log", "artifacts", "cancel"]);
     }
+    // 属于需求线的 run 多一个「切换到该需求线」：终态 run 也能回到那条线继续累积工作区
+    expect(runActionOptions(makeRun("r", { threadId: "thread-1" })).map((a) => a.id)).toEqual(["thread", "detail", "log", "artifacts", "cancel"]);
+    expect(runActionOptions(makeRun("r", { status: "gate", threadId: "thread-1" })).map((a) => a.id)).toEqual(["resume", "thread", "detail", "log", "artifacts", "cancel"]);
   });
 
   it("详情块：标题/ID/路径分级/状态/当前节点/时间/需求/台账目录齐全", () => {

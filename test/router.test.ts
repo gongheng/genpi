@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRouterPrompt, chatToolPolicy, deterministicSignals, heuristicRoute, isQuestionShaped, maxTier, parsePrefix, polishTitle, routeRequest, isStackTrace } from "../src/router";
+import { buildRouterPrompt, chatToolPolicy, deterministicSignals, heuristicRoute, isQaLikeForRouting, isQuestionShaped, maxTier, parsePrefix, polishTitle, routeRequest, isStackTrace } from "../src/router";
 
 describe("router", () => {
   it("① 启发式：research 优先于 bugfix（'调研修复方案'→research）", () => {
@@ -265,12 +265,49 @@ describe("贴报错直达修复（契约 39）", () => {
     expect(r.path).toBe("bugfix");
     expect(r.reason).toContain("堆栈特征");
     expect(heuristicRoute("随便聊聊，at 十点开会讨论处理流程").path).not.toBe("bugfix"); // 无堆栈特征不误判（BUGFIX_KW 亦不命中）
-    expect(heuristicRoute("这个 bug 是怎么产生的？想了解原理").path).toBe("bugfix"); // 既有关键词路径不变
+    expect(heuristicRoute("这个 bug 是怎么产生的？想了解原理").path).toBe("chat"); // 诊断问句 → 只读直答（v2.3 偏置：问答不产文件；live 测试「这个报错是什么原因？」同口径）
   });
   it("isStackTrace 纯函数：Python traceback / :d+:d 位置标记也认；无帧行不认", () => {
     expect(isStackTrace("Traceback (most recent call last):\n  File \"a.py\", line 3, in <module>\n    boom")).toBe(true);
     expect(isStackTrace("warning: config at line 10:20 loaded")).toBe(false); // 无 at 帧行
     expect(isStackTrace("at 十点开会")).toBe(false);
+  });
+});
+
+describe("问答兜底守卫（2026-12-27 account 实测）", () => {
+  it("模型路由失败时：原型/PRD/调研问句与讨论类输入 → chat，不建 run 不落文件；含明确交付指令的问句仍工作", () => {
+    expect(isQaLikeForRouting("这个原型适合android端吗？ 我看需要上下滚动")).toBe(true);
+    expect(heuristicRoute("这个原型适合android端吗？ 我看需要上下滚动").path).toBe("chat");
+    expect(heuristicRoute("基于本PRD，讨论实现这个需要什么技术架构？ 先不落文档，我们交互沟通").path).toBe("chat");
+    expect(heuristicRoute("什么情况？ 并没有架构讨论").path).toBe("chat");
+    expect(heuristicRoute("那接下来需要我做什么？").path).toBe("chat");
+    expect(heuristicRoute("你说的讨论 ‘会话转录 ~/.genpi/sessions/x.jsonl’ 我并没有看到").path).toBe("chat");
+    expect(heuristicRoute("为什么这里要迁移？").path).toBe("chat");
+    expect(isQaLikeForRouting("能不能加个日志？")).toBe(false);
+    expect(heuristicRoute("能不能加个日志？").path).toBe("feature");
+    expect(heuristicRoute("对比一下 vitest 和 jest").path).toBe("research"); // 系统性对比仍 research（要选型结论）
+    expect(heuristicRoute("调研一下 SSR 可行性").path).toBe("research");
+    expect(heuristicRoute("我需要做一个原型需求：android app").path).toBe("prototype");
+    expect(heuristicRoute("基于本原型，出一份需求PRD文档").path).toBe("prd");
+    expect(heuristicRoute("基于原型和 PRD 制定实施计划并实现").path).toBe("feature"); // 下一步计划不被 PRD 关键词截回 prd
+    expect(heuristicRoute("what is worktree?").path).toBe("chat");
+    expect(heuristicRoute("why does the router fall back").path).toBe("chat");
+    expect(isQaLikeForRouting("can you add a login page?")).toBe(false); // 英文礼貌工作请求仍工作
+  });
+
+  it("模型路由失败显式记录 routerError（不静默）；无 git 项目问句仍 chat，明确 PRD 请求仍 prd", async () => {
+    const fail = async () => {
+      throw new Error("429 已达到 5 小时的使用上限");
+    };
+    const r = await routeRequest("这个原型适合android端吗？ 我看需要上下滚动", fail);
+    expect(r.by).toBe("heuristic");
+    expect(r.path).toBe("chat");
+    expect(r.routerError).toContain("429");
+    const r2 = await routeRequest("什么情况？ 并没有架构讨论", fail, { allowCodePaths: false });
+    expect(r2.path).toBe("chat"); // 不再被无 git 降级成 research
+    expect(r2.routerError).toContain("429");
+    const r3 = await routeRequest("基于本PRD，出一份需求PRD文档", fail, { allowCodePaths: false });
+    expect(r3.path).toBe("prd");
   });
 });
 

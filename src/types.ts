@@ -140,4 +140,7 @@ export interface RunRecord {
   baseSha?: string;
   /** 承接的前一轮 run（契约 24/T24）：指令注入前轮需求与产物路径；前轮已删除则静默跳过 */
   parentRunId?: RunId;
+  /** 需求线（thread）：同一需求的持续工作区。同线 run 共享产物目录与累积上下文（产物不再按 run 隔离）；
+   *  旧 run 无此字段 → 继续按 run 目录为产物目录（兼容） */
+  threadId?: string;
 }

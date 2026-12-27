@@ -14,6 +14,7 @@ import { applyDataRoot } from "../config";
 import { markTuiStarted } from "../safety";
 import { bootstrap } from "../engine/bootstrap";
 import { isResumable } from "../engine/ledger";
+import { addRunToThread, adoptRunArtifacts, createThread, currentThread, readThread, setCurrentThread, threadDir } from "../engine/threads";
 import { fmtUsage } from "../engine/loop-engine";
 import { RunQueue, type QueuedRequest, type QueuedRoute } from "../engine/queue";
 import { UPGRADE_TOOL_NAME, chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
@@ -350,6 +351,9 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
 
   // 契约 24/A：最近完成轮（followUp 承接目标）；run_done 时从台账捕获（对 started/resumed 均可靠）
   let lastDone: { runId: string; request: string } | null = null;
+  /** 当前需求线：同一需求的持续工作区（产物在 .genpi/threads/<id>/ 跨 run 累积；run 仅作阶段/审计记录） */
+  let currentThreadId: string | null = null;
+  let threadAnnounced = false;
   const captureLastDone = (runId: string) =>
     (async () => {
       try {
@@ -359,6 +363,23 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         /* 台账不可读则不承接 */
       }
     })();
+
+  /** 切换/归入需求线后同步路由承接上下文：该线最近完成 run（重启/切换后 followUp 判断不丢）。 */
+  async function syncLastDoneFromThread(threadId: string | null): Promise<void> {
+    if (!threadId) {
+      lastDone = null;
+      return;
+    }
+    try {
+      const runs = await ledger.listRuns(opts.projectRoot);
+      const last = runs
+        .filter((r) => r.threadId === threadId && r.status === "done")
+        .sort((a, b) => b.createdTs.localeCompare(a.createdTs))[0];
+      lastDone = last ? { runId: last.id, request: last.request } : null;
+    } catch {
+      lastDone = null;
+    }
+  }
 
   function onEvent(e: EngineEvent): void {
     switch (e.type) {
@@ -405,6 +426,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         // 契约 24/33：先落最近完成轮再接续队列——队列自动接续在毫秒级窗口内开始，若不等 captureLastDone，
         // startWorkRun 的 followUp 承接（parentRunId）会指到上上轮（原「用户手打新需求」路径有秒级天然间隔，无此竞态）
         void captureLastDone(e.runId).then(() => void pumpQueue()); // 空队列 no-op；capture 内部自捕获不 reject
+        void maybeNextStepHint(e.runId);
         break;
       case "run_stopped":
         endStreamWidget();
@@ -513,16 +535,35 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   /** 查看 run 的产物位置：绝对台账目录 + 顶层条目清单（产物全文不刷屏）。 */
   async function showRunArtifacts(runId: string): Promise<void> {
     try {
-      const dir = await ledger.runDir(opts.projectRoot, runId);
+      const runDir = await ledger.runDir(opts.projectRoot, runId);
+      const rec = await ledger.readRun(runDir);
+      const dir = rec.threadId ? threadDir(opts.projectRoot, rec.threadId) : runDir;
       let entries: string[] = [];
       try {
         entries = readdirSync(dir, { withFileTypes: true }).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)).sort();
       } catch {
         /* 目录读取失败仍给出位置（契约 10 精神：辅助信息失败不阻塞） */
       }
-      say(`📁 产物位置：${dir}${entries.length > 0 ? `\n   条目：${entries.join(" · ")}` : ""}`);
+      const runScoped = rec.threadId ? `\n   本 run 执行文件：${runDir}` : "";
+      say(`📁 ${rec.threadId ? "需求线共享产物" : "产物位置"}：${dir}${entries.length > 0 ? `\n   条目：${entries.join(" · ")}` : ""}${runScoped}`);
     } catch (e) {
       say(`⚠ 读取产物位置失败：${String(e)}`);
+    }
+  }
+
+  /** 需求线阶段衔接提示：原型/PRD 完成后给出下一步的自然输入（同一需求线自动累积产物/上下文）。 */
+  async function maybeNextStepHint(runId: string): Promise<void> {
+    try {
+      const rec = await ledger.readRun(await ledger.runDir(opts.projectRoot, runId));
+      if (rec.status !== "done") return;
+      if (rec.path === "prototype") {
+        say("💡 下一步：直接说「基于这个原型写 PRD」——同一需求线会自动带上原型产物与上下文，不再另起孤立目录。");
+      } else if (rec.path === "prd") {
+        const git = opts.hasGit !== false;
+        say(`💡 下一步：直接说「基于原型和 PRD 制定实施计划并实现」——需求线会自动带上全部已产出产物。${git ? "实施走 feature 门禁。" : "当前目录无 git：实施需先 git init，或先用 0 前缀继续讨论。"}`);
+      }
+    } catch {
+      /* 提示失败不影响主流程 */
     }
   }
 
@@ -563,6 +604,33 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         return;
       }
       if (action === "detail") say(fmtRunDetail(opts.projectRoot, picked.run));
+      else if (action === "thread" && picked.run.threadId) {
+        currentThreadId = picked.run.threadId;
+        setCurrentThread(opts.projectRoot, currentThreadId);
+        threadAnnounced = false;
+        await syncLastDoneFromThread(currentThreadId);
+        const th = readThread(opts.projectRoot, currentThreadId);
+        say(`🧵 已切换到需求线「${th?.title ?? currentThreadId}」——后续工作将累积到同一共享工作区`);
+      }
+      else if (action === "adopt") {
+        let tid = currentThreadId;
+        if (!tid) {
+          const th = createThread(opts.projectRoot, picked.run.title?.trim() || picked.run.request);
+          tid = th.id;
+          currentThreadId = tid;
+          setCurrentThread(opts.projectRoot, tid);
+          threadAnnounced = false;
+        }
+        const runDir = await ledger.runDir(opts.projectRoot, picked.run.id);
+        const copied = adoptRunArtifacts(runDir, threadDir(opts.projectRoot, tid));
+        const rec = await ledger.readRun(runDir);
+        rec.threadId = tid;
+        await ledger.writeRun(runDir, rec);
+        addRunToThread(opts.projectRoot, tid, { id: rec.id, title: rec.title, request: rec.request });
+        await syncLastDoneFromThread(tid);
+        const th = readThread(opts.projectRoot, tid);
+        say(`🧵 已将 run ${rec.id} 归入需求线「${th?.title ?? tid}」${copied.length ? `，迁移产物：${copied.join("、")}` : "（共享工作区已有同名产物，未覆盖）"}`);
+      }
       else if (action === "log") await showRunLog(picked.run.id, 20);
       else if (action === "artifacts") await showRunArtifacts(picked.run.id);
     } catch (e) {
@@ -583,6 +651,19 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     say(fmtRoute(route.path, route.reason, route.by, { tier: route.tier, waive: route.waive, title: route.title, followUp: route.followUp }) + jitHint);
     phase = "run";
     chatSticky = false; // 交互v2#3：工作路径退出问答粘性
+    // 需求线：同一会话/同一需求累积到共享工作区（.genpi/threads/<id>/）——不再每个请求一个孤立目录
+    if (!currentThreadId) {
+      const th = createThread(opts.projectRoot, route.title?.trim() || request);
+      currentThreadId = th.id;
+      setCurrentThread(opts.projectRoot, th.id);
+      threadAnnounced = false;
+      lastDone = null; // 新需求线不继承旧线承接；线内 parentRunId 由引擎按 thread.runIds 自动链接
+    }
+    const activeThread = readThread(opts.projectRoot, currentThreadId);
+    if (!threadAnnounced && activeThread) {
+      threadAnnounced = true;
+      say(`🧵 需求线「${activeThread.title}」——产物与上下文跨阶段累积：.genpi/threads/${activeThread.id}/`);
+    }
     // T37：绝不在 input handler 的 await 链上驱动引擎——engine.start 会一路 await 到 ask() 挂起（Q&A）
     // 或 gate/done，pi 主循环被吊死（后续输入静默落入 pendingUserInputs 被吞——「文字没了」根因）。
     // 后台驱动 + 异常自报；phase/currentRunId 仍以事件为准（run_done/run_stopped/gate_opened）。
@@ -594,7 +675,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
           plain: (t) => engine.steer(id, t),
           prefixed: (t) => void beginRun(t),
         });
-      }, { tier: route.tier, waiveClarify: route.waive, waiveReason: route.reason, title: route.title, parentRunId: route.followUp && lastDone ? lastDone.runId : undefined, routeBy: route.by, routeReason: route.reason })
+      }, { tier: route.tier, waiveClarify: route.waive, waiveReason: route.reason, title: route.title, parentRunId: route.followUp && lastDone ? lastDone.runId : undefined, routeBy: route.by, routeReason: route.reason, threadId: currentThreadId ?? undefined })
       .catch((e) => {
         say(`⚠ ${String(e)}`);
         currentRunId = null;
@@ -720,8 +801,12 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       const route = await routeRequest(request, undefined, { allowCodePaths: opts.hasGit !== false, lastRun: lastDone ?? undefined, routerModel: config.models.router }); // T38/F8：models.router 小快模型降路由延迟与成本
       // 交互v2#1：路由决策全量入史（含 chat——不建 run 也有审计；B 方案校准数据源）。写失败绝不阻塞路由
       void ledger
-        .appendRouting(opts.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: request.slice(0, 64), ...(route.conflictWith ? { conflictWith: route.conflictWith } : {}) })
+        .appendRouting(opts.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: request.slice(0, 64), ...(route.conflictWith ? { conflictWith: route.conflictWith } : {}), ...(route.routerError ? { routerError: route.routerError.slice(0, 160) } : {}) })
         .catch(() => {});
+      if (route.routerError) {
+        const err = route.routerError.replace(/\s+/g, " ").slice(0, 120);
+        say(`⚠ 路由模型不可用：${err}——已用关键词规则兜底（问句默认直答；可用 0-6 前缀强制指定路线）`);
+      }
       if (route.path === "chat") {
         status(undefined);
         phase = "idle";
@@ -787,6 +872,16 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   async function resumeRun(runId: string): Promise<void> {
     // 交互 P2：只在续的就是挂起目标时清 pendingResume——「继续 <其他runId>」失败（typo/已终态）不得丢搁置提示
     if (pendingResume === runId) pendingResume = null;
+    // 恢复的 run 属于哪条需求线 → 切回该线（后续新 run 才能继续累积同一工作区）；旧 run 无线则清空当前线
+    try {
+      const rec = await ledger.readRun(await ledger.runDir(opts.projectRoot, runId));
+      const nextThread = rec.threadId ?? null;
+      if (nextThread !== currentThreadId) threadAnnounced = false;
+      currentThreadId = nextThread;
+      setCurrentThread(opts.projectRoot, nextThread);
+    } catch {
+      /* 台账不可读：保持当前线，engine.resume 会报错 */
+    }
     chatSticky = false; // 交互v2#3：恢复工作相位，退出问答粘性
     say(`恢复运行 ${runId}…`);
     currentRunId = runId;
@@ -826,6 +921,20 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     pi.registerCommand("genpi-runs", {
       description: "查看 genpi run 历史（可续跑在前）：继续运行 / 查看详情 / 转移历史 / 产物位置",
       handler: () => openRunResumePicker(),
+    });
+    pi.registerCommand("genpi-new-thread", {
+      description: "开始新的需求线：当前需求线的产物与上下文保留，下一次工作创建独立工作区",
+      handler: async () => {
+        if (phase !== "idle" || currentRunId) {
+          uiRef?.notify("当前任务尚未结束：先完成或搁置当前 run，再开始新的需求线。", "warning");
+          return;
+        }
+        currentThreadId = null;
+        threadAnnounced = false;
+        lastDone = null;
+        setCurrentThread(opts.projectRoot, null);
+        say("🆕 已开始新需求线：下一次工作会创建独立工作区；此前需求线与产物保留在 .genpi/threads/。");
+      },
     });
     // 注：/genpi log 不走 registerCommand（自审十遍撤回九遍的尝试）——pi 的 prompt() 先执行扩展命令再触发 input 事件，
     // 注册后命令会绕过 input handler 的相位守卫与回显（GATE 期也能直接输出日志，与「门禁期所有输入经 routeUserInput
@@ -881,10 +990,19 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       // 刷新，但欢迎与续跑提示整个进程只发一次（/new 切 pi 会话同理不重发，genpi 状态与 pi session 无关）
       if (booted) return;
       booted = true;
+      const existingThread = currentThread(opts.projectRoot);
+      currentThreadId = existingThread?.id ?? null;
       void refreshQueueCount(); // 启动即校准队列深度（上次进程遗留的待办也可见）
       void (async () => {
         try {
           const runs = await ledger.listRuns(opts.projectRoot);
+          if (existingThread) {
+            // 重启后同一需求线的最近完成轮作为路由承接上下文（跨进程续写不丢 followUp 判断）
+            const last = runs
+              .filter((r) => r.threadId === existingThread.id && r.status === "done")
+              .sort((a, b) => b.createdTs.localeCompare(a.createdTs))[0];
+            if (last) lastDone = { runId: last.id, request: last.request };
+          }
           if (opts.resumeRunId) {
             await resumeRun(opts.resumeRunId); // 显式 --resume 才直接续跑
             return;
@@ -898,6 +1016,13 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
           // （entry_appended 实时路径 + renderInitialMessages 追加式重画，不清空容器）；
           // widget 按键替换天然单份，且欢迎语仅空闲时相关，开跑/首输入即隐
           const welcomeLines = renderWelcome().split("\n");
+          if (existingThread) {
+            welcomeLines.push("", `🧵 当前需求线：「${existingThread.title}」——后续工作将累积到同一工作区（/genpi-new-thread 开始新需求线）`);
+          }
+          const legacyRuns = runs.filter((r) => !r.threadId);
+          if (legacyRuns.length > 0) {
+            welcomeLines.push("", `🧵 有 ${legacyRuns.length} 个旧 run 未归入需求线：/genpi-runs 选中后可「归入需求线」迁移其产物到共享工作区。`);
+          }
           if (resumable.length > 0) {
             // 交互 P2：多搁置 run 不再只见最新——列表可见 + 「继续 <runId>」指定续跑
             const lines = resumable.slice(0, 5).map((r) => `  ${r.id}  ${r.title ?? r.request.slice(0, 24)}（${r.status}）`);

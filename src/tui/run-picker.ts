@@ -11,7 +11,7 @@ export interface RunPickerItem {
   label: string;
 }
 
-export type RunPickerAction = "resume" | "detail" | "log" | "artifacts" | "cancel";
+export type RunPickerAction = "resume" | "thread" | "adopt" | "detail" | "log" | "artifacts" | "cancel";
 
 export interface RunActionOption {
   id: RunPickerAction;
@@ -69,6 +69,8 @@ export function runPickerItems(runs: RunRecord[]): RunPickerItem[] {
 export function runActionOptions(run: RunRecord): RunActionOption[] {
   const out: RunActionOption[] = [];
   if (isResumable(run.status)) out.push({ id: "resume", label: `继续运行（从 ${run.currentState} 恢复）` });
+  if (run.threadId) out.push({ id: "thread", label: "切换到该需求线（后续工作继续累积同一工作区）" });
+  else out.push({ id: "adopt", label: "归入需求线（迁移该 run 的产物到共享工作区）" });
   out.push({ id: "detail", label: "查看详情" });
   out.push({ id: "log", label: "查看转移历史" });
   out.push({ id: "artifacts", label: "查看产物位置" });
@@ -83,6 +85,7 @@ export function fmtRunDetail(projectRoot: string, run: RunRecord): string {
     `标题：${run.title ?? "（未命名）"}`,
     `runId：${run.id}`,
     `路径：${run.path}${run.tier ? `/${run.tier}` : ""} · 状态：${run.status}（${runStatusLabel(run.status)}）· 当前节点：${run.currentState}`,
+    ...(run.threadId ? [`需求线：${run.threadId}`] : []),
     `创建：${fmtRunTime(run.createdTs)}${run.parentRunId ? ` · 承接：${run.parentRunId}` : ""}`,
     `需求：${oneLine(run.request, 200)}`,
     `台账：${join(projectRoot, ".genpi", "runs", run.id)}`,

@@ -65,6 +65,7 @@ TUI 内（单输入框，相位决定语义）：
   /genpi log [n]              → 转移史（路由决策/预算/验证诊断）
   /genpi-stop                 → 运行中：搁置可续；欢迎期对搁置 run：真丢弃
   /genpi-runs（空闲期）       → genpi run 历史选择器（当前项目台账；可续跑在前——续跑/详情/转移史/产物位置）
+  /genpi-new-thread            → 开始新的需求线（下一次工作创建独立共享工作区；旧需求线与产物保留）
   /model /theme /new /resume  → pi 原生命令透传（/resume 只列 pi 对话会话，不含 genpi run 台账）
 
 配置：<项目>/.genpi/config.json

@@ -6,6 +6,7 @@ import { createFsLedger } from "../src/engine/ledger";
 import { GenpiActiveRunError, gateMrConsequence, LoopEngine, splitBatchAnswer, type EngineDeps, type GitOps, type ResourceProvider } from "../src/engine/loop-engine";
 import { PATHS } from "../src/engine/paths";
 import { missingSections } from "../src/engine/artifacts";
+import { createThread, readThread, threadDir } from "../src/engine/threads";
 import type { ResolvedConfig } from "../src/config";
 import type { CommandEvidence, EngineEvent, StepEvent, StepResult, StepRunner, StepSpec } from "../src/types";
 
@@ -570,6 +571,92 @@ describe("IMPLEMENT 逐任务循环", () => {
     await new LoopEngine(w.deps).start("research", "承接已删前轮", undefined, { parentRunId: "20990101-0000-research-none" });
     const instr3 = (w.runner.calls.filter((c) => c.instruction.includes("承接已删前轮"))[0]?.instruction ?? "");
     expect(instr3).not.toContain("前轮上下文"); // 前轮不存在：静默降级不崩（契约 10 精神）
+  });
+
+  it("㉔b 需求线：同一 thread 的原型→PRD→feature 共用产物目录与累积上下文（不再按 run 隔离产物）", async () => {
+    const w = makeWorld((spec) => {
+      const dir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "DESIGN_SYSTEM") {
+        writeFileSync(join(dir, "design-system.md"), "# 设计系统\n## 风格与模式\n简洁\n## 配色\n主色 #111\n## 字体\n衬线\n## 页面结构\n- index\n- detail\n## 反模式\n- 花哨\n");
+      }
+      if (spec.state === "PROTOTYPE") {
+        mkdirSync(join(dir, "prototype"), { recursive: true });
+        writeFileSync(join(dir, "prototype", "index.html"), '<a href="detail.html">detail</a>');
+        writeFileSync(join(dir, "prototype", "detail.html"), '<a href="index.html">back</a>');
+      }
+      if (spec.state === "PRD") {
+        writeFileSync(join(dir, "prd.md"), "# PRD\n## 背景与目标\n钱包\n## 用户故事\n记账\n## 验收标准\n可运行\n## 非目标\n不做银行\n## 优先级与分期\nP0 记账\n");
+      }
+      if (spec.state === "CLARIFY") {
+        writeFileSync(join(dir, "requirements.md"), "# 需求\n## 背景与目标\n钱包\n## 范围内\n记账\n## 范围外\n转账\n## 功能需求\n记账\n## 验收标准\n可运行\n## 开放问题\n无\n");
+      }
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const th = createThread(w.projectRoot, "钱包 App");
+    const protoId = await engine.start("prototype", "做一个钱包原型", undefined, { threadId: th.id, title: "钱包原型" });
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_PROTOTYPE" });
+    const protoRec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", protoId, "run.json"), "utf8"));
+    expect(protoRec.threadId).toBe(th.id);
+    const gate = w.events.at(-1) as { artifactPath: string };
+    expect(gate.artifactPath).toBe(join(threadDir(w.projectRoot, th.id), "prototype", "index.html")); // 产物在需求线共享目录
+    expect(existsSync(gate.artifactPath)).toBe(true);
+    expect(existsSync(join(w.projectRoot, ".genpi", "runs", protoId, "prototype"))).toBe(false); // 不再按 run 隔离产物
+    expect(existsSync(join(w.projectRoot, ".genpi", "runs", protoId, "design-system.md"))).toBe(false);
+    await engine.decide(protoId, { kind: "approve" });
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+
+    const before = w.runner.calls.length;
+    const prdId = await engine.start("prd", "基于这个原型写 PRD", undefined, { threadId: th.id, title: "钱包 PRD" });
+    const prdFirst = w.runner.calls.slice(before).find((c) => c.state === "PRD")!;
+    expect(prdFirst.instruction).toContain("# 当前需求线"); // 累积上下文替代一跳前轮上下文
+    expect(prdFirst.instruction).toContain(th.id);
+    expect(prdFirst.instruction).toContain(threadDir(w.projectRoot, th.id)); // 共享产物目录
+    expect(prdFirst.instruction).toContain("prototype/index.html"); // 原型产物自动可见
+    expect(prdFirst.instruction).toContain("design-system.md");
+    expect(prdFirst.instruction).toContain("此前阶段");
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_PRD" });
+    const prdRec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", prdId, "run.json"), "utf8"));
+    expect(prdRec.parentRunId).toBe(protoId); // 同线自动承接：不依赖路由 followUp
+    await engine.decide(prdId, { kind: "approve" });
+    expect(existsSync(join(threadDir(w.projectRoot, th.id), "prd.md"))).toBe(true); // PRD 与原型在同一工作区
+    expect(existsSync(join(w.projectRoot, ".genpi", "runs", prdId, "prd.md"))).toBe(false);
+
+    const before2 = w.runner.calls.length;
+    const featId = await engine.start("feature", "基于原型和 PRD 制定实施计划", undefined, { threadId: th.id, title: "钱包实施" });
+    const clarify = w.runner.calls.slice(before2).find((c) => c.state === "CLARIFY")!;
+    expect(clarify.instruction).toContain("prototype/index.html"); // 下一阶段自动带上原型 + PRD
+    expect(clarify.instruction).toContain("prd.md");
+    expect(clarify.instruction).toContain("钱包原型");
+    expect(clarify.instruction).toContain("钱包 PRD");
+    expect(readThread(w.projectRoot, th.id)!.runIds).toEqual([protoId, prdId, featId]);
+    await engine.decide(featId, { kind: "reject" });
+  });
+
+  it("㉔c 需求线共享工作区防陈旧：旧 prd.md 已在——本次 PRD 步骤未更新产物 → 机器校验拒绝，不放行门禁", async () => {
+    const w = makeWorld(() => ({ result: ok() })); // 本步不写任何文件：只能沿用共享工作区上一版
+    const th = createThread(w.projectRoot, "钱包 App");
+    writeFileSync(
+      join(threadDir(w.projectRoot, th.id), "prd.md"),
+      "# PRD\n## 背景与目标\n钱包\n## 用户故事\n记账\n## 验收标准\n可运行\n## 非目标\n不做银行\n## 优先级与分期\nP0 记账\n",
+    );
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("prd", "重新出一版 PRD", undefined, { threadId: th.id, title: "钱包 PRD" });
+    expect(w.events.some((e) => e.type === "gate_opened")).toBe(false); // 陈旧的合法 prd.md 不能把本次步骤放行到门禁
+    expect(w.events.some((e) => e.type === "run_warning" && e.note.includes("未在本次步骤更新"))).toBe(true);
+    expect(JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")).status).toBe("stopped");
+  });
+
+  it("㉔d 需求线：run 专属 tasks.md 不跨 run 复用——旧全勾选清单不会让 T0 feature 的 IMPLEMENT 短路", async () => {
+    const w = makeWorld((spec) => ({
+      result: spec.state === "VERIFY" ? ok([], [{ command: "npm test", exitCode: 0, outputTail: "ok" }]) : ok(),
+    }));
+    const th = createThread(w.projectRoot, "钱包 App");
+    writeFileSync(join(threadDir(w.projectRoot, th.id), "tasks.md"), "# 任务\n- [x] 旧任务\n"); // 上一 run 遗留（共享目录里）
+    const engine = new LoopEngine(w.deps);
+    await engine.start("feature", "改一个文案", undefined, { threadId: th.id, tier: "t0", title: "T0 调整" });
+    expect(w.runner.calls.some((c) => c.state === "IMPLEMENT")).toBe(true); // 旧清单不短路：仍真实执行 IMPLEMENT 步
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" });
   });
 
   it("㉕ T38/B3 budget 连续失败语义：成功即重置，跨任务累计不再误杀", async () => {

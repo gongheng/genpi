@@ -10,6 +10,7 @@ import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import { bootstrap } from "../src/engine/bootstrap";
 import { createFsLedger } from "../src/engine/ledger";
+import { threadDir } from "../src/engine/threads";
 import { isTuiStarted } from "../src/safety";
 import { artifactPreview } from "../src/tui/app";
 import { createPiChatSession, type RouteRequestClassify } from "../src/acp/acp";
@@ -270,7 +271,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     return run.id;
   }
   const historyOf = (project: string, runId: string): string => readFileSync(join(project, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
-  const runJson = (project: string, runId: string): { status: string; currentState: string; budget: Record<string, number> } =>
+  const runJson = (project: string, runId: string): { status: string; currentState: string; budget: Record<string, number>; threadId?: string } =>
     JSON.parse(readFileSync(join(project, ".genpi", "runs", runId, "run.json"), "utf8"));
   /** 本次回合期间新增的消息 chunk（prompt 应答返回时停点消息必已在 updates 中：先发消息再 end_turn） */
   const turnText = (before: number): string => textChunks(h!.updates.slice(before));
@@ -343,7 +344,9 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     const r = await h.promptText(sessionId, "p");
     expect(r.stopReason).toBe("end_turn");
     const text = turnText(before);
-    expect(text).toBe(artifactPreview(project, `${runId}/design.md`));
+    const run = runJson(project, runId);
+    expect(run.threadId).toBeTruthy(); // ACP 与 TUI 同一需求线模型：产物落 .genpi/threads/<id>/
+    expect(text).toBe(artifactPreview(project, join(threadDir(project, run.threadId as string), "design.md")));
     expect(text).toContain("# 设计");
     expect(h.agent.sessions.get(sessionId)?.conversation?.phase).toBe("gate");
     expect(runJson(project, runId).status).toBe("gate");

@@ -17,6 +17,7 @@
 | 需求工程严格化 | requirements.md 六节机器校验 + GATE_REQ 需求确认门 | 41 | [docs/nodes.md](docs/nodes.md) |
 | 拷问式澄清 | 一轮一问 + 选项化 + 决策树深挖直到共识（grill，可回退 batch） | 46 | 同上 |
 | 精准实现四件套 | 任务↔需求追溯 / 逐任务即时验收 / 仓库结构图 / 项目宪法 | 42–45 | 同上 |
+| 需求线（thread） | 同一需求跨 run 共享工作区与累积上下文：原型→PRD→计划不再各起孤立目录 | — | 下文 |
 | 节点角色化 + CRITIC | 每节点专属模型与推理档位；设计评审 agent 替代人工门 | 16/35 | 同上 |
 | 微改动轻路径 | t0Mode=in-place：当前分支直接改，GATE_MR 只本地确认 | 38 | 同上 |
 | 贴报错直达修复 | 堆栈特征自动判 bugfix，报错即复现目标 | 39 | 同上 |
@@ -72,10 +73,12 @@ genpi --demo-run         # 无模型演示模式
 - **风险分级与澄清豁免（v1.9）**：feature 路径随路由自动判 T0/T1/T2——微改动（T0）走短链，跳过澄清/设计/设计批准，仅 MR 一道门；高风险（T2：认证/加密/迁移/公共契约）设计强制含回滚预案节、审查加安全轴；需求已附验收标准/复现命令则豁免澄清直入设计，均落台账可查。
 - **未完循环用户主导（v1.7）**：打开 genpi 始终新鲜开始（`/new` 同样干净）；检测到未完成循环仅一行提示——回「继续」续跑、`/genpi-stop` 放弃（搁置 run 真丢弃）、无活跃 run 时直接输入新需求照常开跑；`--resume <runId>` 可指定恢复。
 - **run 历史选择器（/genpi-runs）**：列出当前项目 `.genpi/runs` 的 genpi run（可续跑在前、各自新→旧；显示标题/路径/当前节点/状态/时间），选中后可继续运行（仅可续跑 run）、查看详情、转移历史或产物位置；运行/门禁期不可用（先完成或搁置当前 run）。工作 run 历史在台账而不是 pi 对话会话里；pi 的 `/resume` 在编辑器提交层被内置处理（扩展无法拦截），仍只列 pi 对话会话，因此提供不冲突的 `/genpi-runs` 作为 genpi 历史入口（斜杠命令补全可见）。
+- **需求线 / thread（2026-12-27 重构）**：TUI/ACP 同一会话里的同一需求自动挂到同一条需求线 `.genpi/threads/<threadId>/`。原型、PRD、设计等产品交付物直接写在这个**共享工作区**并跨 run 累积；每个 run 的 `.genpi/runs/<runId>/` 保留 run.json/phase-history 审计以及 `tasks.md`/`diagnosis-latest.md` 等 **run 专属执行文件**（不跨 run 复用——防旧任务清单导致 IMPLEMENT 短路或 VERIFY 误用旧验收命令；旧 run 无 threadId → 产物仍在其原 run 目录，完全兼容）。每步指令自动注入需求线上下文（已有产物清单、此前阶段、共享目录路径），新 run 自动承接线内上一 run，不再依赖路由 followUp 的单跳判断。重启后默认续最近需求线；`/genpi-new-thread` 开始新的需求线；`/genpi-runs` 选中 run 后可「切换到该需求线」继续累积；旧 run 也可「归入需求线」——迁移其交付物（跳过 run 审计/内部文件/tasks.md、不覆盖共享工作区已有同名产物）到当前线。原型/PRD 完成后会给出下一步自然输入提示（如「基于这个原型写 PRD」）。
+- **路由降级不再静默（2026-12-27）**：模型路由失败（429/超时/解析失败）会向界面警告并落 `routing.jsonl` 的 `routerError`；关键词兜底新增问答/讨论守卫——纯问句、`先不落文档/交互沟通/讨论` 等输入默认走只读 chat，不建 run、不产文件（含「原型/PRD/调研」关键词也不会误做成工作 run）；无 git 目录的问句不再被降级成 research。带明确交付指令的问句（「能不能加个日志？」）仍走工作路径。
 - **run 队列（v2.7 契约 33）**：run 进行中想再丢一个需求？运行/门禁期输入 `1-6 <需求>` 即**入队**（前缀=明确意志；无前缀文本仍是 steering）——当前 run 终态后自动串行接续，不自动搁置旧 run（成果与可续跑性不丢）。worktree 隔离互不干扰、单活跃锁不破（队列只把开始时刻推后）；路由结果随队快照，消费时零路由成本。`/genpi-queue` 查看、`/genpi-queue drop <序号>` 移除；持久化 `.genpi/queue.json`（进程重启不丢，重开仅提示不自动跑）。ACP 前端暂不消费队列（v2.7 仅 TUI）。
 - **台账统计（v2.7 契约 34）**：`genpi stats [--json]` 从台账聚合「纪律有值」的实测数字——首验通过率（VERIFY 零失败即过）/ DEBUG 诊断介入次数 / 门禁开·批·打回·终止·自动 / 失败步与 budget 耗尽停 run / done 平均时长（墙钟含跨会话空闲）/ token 用量。纯读 run.json + phase-history，零新写入口；个别 run 历史损坏按空统计不致失败。
 - **上下文初始化（v0.5）**：`genpi init` 把事实卡从一次性提示升格为一等节点——扫描仓库（package.json/lockfile/CI/结构/README）自动生成 `.genpi/facts.md` 草稿（技术栈/命令/框架/CI 自动识别；约定/禁区留人工——AI 强项补全结构、弱项业务判断），人审后 `--yes` 应用，每 step 注入（按节预算裁剪，`memory.factsBudget` 可配，缺省 3000——禁区/约定优先保完整）。四道防重闸：扫描指纹+facts 哈希双比对幂等跳过（输入未变连草稿都不重写）／节级合并只填空节（用户手写内容永远赢，宪法只能被人修改）／缺省只写 `facts.draft.md` 供人审（重扫永不覆盖人工编辑）／drive 循环内零触发点（run 期间不可能重扫）；「已验证命令」节引擎独占，init 连 --force 也不碰。
-- **原型先行（v0.5 prototype 路径）**：全新项目先有可看的原型，人审确认后作为后续实施的视觉契约。链：DESIGN_SYSTEM（设计系统：风格/配色/字体/页面结构/反模式，优先调用 ui-ux-pro-max 技能的 search.py --design-system 生成，未装则按行业惯例自行产出）→ PROTOTYPE（静态原型页集：HTML+Tailwind CDN 单文件、双击可开、页面互跳，严格遵循设计系统）→ GATE_PROTOTYPE（人审：a 批准归档 / c 打回重做携意见注入重做指令 / 门禁块给出入口页 file:// 链接供浏览器视觉审阅，p 预览 HTML 源码）。无 CLARIFY（原型即澄清媒介）、无 worktree/MR、无 VERIFY；产物落运行目录（台账永久保留），后续 feature run 经承接机制引用。路由：模型分支/关键词（原型|mockup|prototype|线框）/前缀 `6 ` 三通道；无 git 目录可用（不依赖隔离分支）。门禁打回意见现在注入重做态指令（自审发现的全路径共性缺陷修复：原只落史不注入，模型盲改）。
+- **原型先行（v0.5 prototype 路径）**：全新项目先有可看的原型，人审确认后作为后续实施的视觉契约。链：DESIGN_SYSTEM（设计系统：风格/配色/字体/页面结构/反模式，优先调用 ui-ux-pro-max 技能的 search.py --design-system 生成，未装则按行业惯例自行产出）→ PROTOTYPE（静态原型页集：HTML+Tailwind CDN 单文件、双击可开、页面互跳，严格遵循设计系统）→ GATE_PROTOTYPE（人审：a 批准归档 / c 打回重做携意见注入重做指令 / 门禁块给出入口页 file:// 链接供浏览器视觉审阅，p 预览 HTML 源码）。无 CLARIFY（原型即澄清媒介）、无 worktree/MR、无 VERIFY；产物落需求线共享工作区 `.genpi/threads/<threadId>/`（旧 run 仍在原运行目录；台账/审计永久保留），后续同线 PRD/feature run 自动引用已有产物。路由：模型分支/关键词（原型|mockup|prototype|线框）/前缀 `6 ` 三通道；无 git 目录可用（不依赖隔离分支）。门禁打回意见现在注入重做态指令（自审发现的全路径共性缺陷修复：原只落史不注入，模型盲改）。
 - **原型渲染自检与死链机器校验（v0.5.1）**：死链/入口页缺失由引擎**机器校验**（纯文本解析 href/src → 本地文件存在性，零浏览器依赖；单页不放行——页面结构节必须逐页兑现）；渲染层自检走 **Playwright CLI**（官方「coding agents」定位：token 高效于 MCP，无 a11y 树膨胀）——装 `npm i -g @playwright/cli@latest` 后 PROTOTYPE 态自动对每页截 375/1440 两档自查布局/对比度/console 零错误，截图随产物过 GATE；未装则优雅降级（提示安装命令，不阻塞）。死链校验对 `genpi node PROTOTYPE --strict` 同样生效。截图存放 `<项目根>/.temp/genpi/<runId>/`——一次性渲染证据不进台账永久区：单一根目录不散落、引擎幂等写入 .gitignore、可随时 `rm -rf .temp/genpi` 整体回收（`genpi clean` 不触碰）。
 - **结构化输出 + 启发式分层（v0.4）**：路由分类经 **classify 工具调用**提交（TypeBox 枚举 schema，非法 path/tier 在参数校验层即被拒；模型不调工具回退文本解析）；步骤结果经 **submit_result 工具**提交（`.genpi/config.json` 设 `"resultProtocol": "yaml"` 可回退纯 yaml 解析，缺省 auto 双轨——实际形态落 phase-history 的 protocol 字段，`genpi stats` 可观测）；启发式分层定责——验收/复现/chore/T2 关键词是**确定性证据**（模型不得否决，OR/maxTier/强降 t0 语义不变），路径关键词降为**仅兑底**且带语言门（中文规则不再误伤英文请求，EN 词表补齐）；soft 层与模型路径分歧落 routing.jsonl `conflictWith` 字段，`genpi stats` 路由校准报表给出分歧明细（`heuristic→model ×N`）与模型延迟均值——校准闭环的数据源。
 - **GATE 门禁（机器强制，聊天命令驱动）**：阶段完成时聊天流出现紧凑门禁块（审批对象 + 行数 + 批准后果 + 操作提示，不刷产物正文），回复 `a` 批准 / `c <修改意见>` 要求修改 / `r` 终止 / `s` 搁置稍后（run 转 stopped 可续）/ `p` 按需预览——必须打字+回车，不会误触；未决引擎不推进。每道门禁都显示操作提示（不再只首门禁教学）与批准后果（批准进入哪个状态/发生什么；GATE_MR 为推送 → 建 PR → 自动合并，T2/大变更追加风险标注）。GATE_PROTOTYPE 额外给出入口页 file:// 链接供浏览器视觉审阅（p 只预览源码）。Ctrl-C 按 pi 惯例双击退出，台账实时落盘。运行中插话有回显确认（↪ 已记录，下一步生效）；多问 ❓ 合并为编号清单可一次作答（逐行/分段按序对应）。
@@ -160,7 +163,8 @@ Agent Panel 新建线程、agent 选 `genpi`，直接描述需求即可。交互
 ```text
 <项目根>/.genpi/
 ├── config.json              # 可选：mrTarget / branchPrefix / worktreeDir / worktreeSetup / budget / models（implementer/reviewer/router）/ gates（契约 32 门禁策略）/ resultProtocol（tool/yaml/auto，步骤结果协议）
-└── runs/<runId>/            # design.md · tasks.md · run.json · phase-history.jsonl
+├── threads/<threadId>/      # 需求线共享工作区：thread.json + prototype/ · prd.md · design.md · requirements.md 等（新 run 默认；跨 run 累积）
+└── runs/<runId>/            # run.json · phase-history.jsonl · tasks.md · diagnosis-latest.md（run 专属执行/审计文件；旧 run 的产物仍在原 run 目录）
 ```
 
 feature/bugfix 在 `.worktrees/<runId>/` 隔离分支上实施，主工作树零污染；`GATE_MR` 批准后推送分支并建 MR——描述由 `mr-body.md` 富化（需求原话/路径/分级/产物指路，无 gh 时降级为 push + compare URL）；PR 建成后自动合并（rebase）并清理 worktree 与本地/远端分支（契约 31）。

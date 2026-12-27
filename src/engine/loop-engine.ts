@@ -1,7 +1,8 @@
 // LoopEngine——产品核心深模块：状态机驱动、GATE 死等、fail budget、单活跃锁、steering 队列
 // 契约 3（GATE 无 decide 不转移）/ 6（budget 耗尽 STOP）/ 13（steering 回合内直注优先，边界队列兜底）/ 15（单活跃 run）
 import { basename, join } from "node:path";
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import type { ResolvedConfig } from "../config";
 import type { CommandEvidence, EngineEvent, GateDecision, PathId, RunId, RunRecord, StateId, StepEvent, StepResult, StepRunner, StepSpec, Tier } from "../types";
 import type { Ledger } from "./ledger";
@@ -12,6 +13,7 @@ import { ARTIFACT_FILE, artifactDefect, criticBlockedItems, readCriticVerdict } 
 import { ensureTempGitignored, prototypeLinkDefect, screenshotsDir } from "./prototype";
 import { VERIFY_SECTION, emptyFactsTemplate, trimFactsForInjection } from "./facts";
 import { masksExitCode } from "../agent/step-runner";
+import { addRunToThread, formatThreadContext, readThread, threadDir } from "./threads";
 
 export interface ResourceProvider {
   byState(state: StateId): string[];
@@ -70,6 +72,9 @@ const QA_MAX_ROUNDS = 5;
 const now = () => new Date().toISOString();
 /** 产出文档的状态：指令强制标题用简短动宾短语，不复述需求原话（T22） */
 const ARTIFACT_STATES = new Set<StateId>(["CLARIFY", "DESIGN", "CRITIC", "PLAN", "PRD", "RESEARCH", "DESIGN_SYSTEM"]);
+/** 产物落需求线共享工作区的状态；其余（PLAN 任务清单/IMPLEMENT/VERIFY/DEBUG 诊断等）是 run 专属执行文件，
+ *  留在 runDir——避免下一 run/另一可续跑 run 复用旧的 tasks.md（IMPLEMENT 全勾选短路、VERIFY 误用旧验收命令）。 */
+const THREAD_PRODUCT_STATES = new Set<StateId>(["CLARIFY", "DESIGN", "CRITIC", "RESEARCH", "PRD", "DESIGN_SYSTEM", "PROTOTYPE"]);
 
 /** 回合内直注包装：标明用户中途指示 + 重申本步结果协议（插话调整方向，不得破坏 StepResult 协议——
  *  模型在插话后仍须提交结果（submit_result 工具，或 yaml 结果块回退），parseResult/工具捕获才能结算本步）。 */
@@ -91,6 +96,9 @@ export class LoopEngine {
   private machineFail = new Map<RunId, string>(); // 机器校验失败原因（当前唯一生产者：PLAN 产物校验）——注入重试指令，drive 的 ok 分支清除；与「模型自报失败」区分：这是引擎判的
   private gateNote = new Map<RunId, string>(); // 门禁打回意见（decide request_changes）：注入重做态指令——原只落史不注入，模型盲改（自审发现，全路径共性修复）
   private pendingSessionIds = new Map<RunId, string[]>(); // 待落账的本步会话 id（#runStep 收集，drive 层单写者落账——与 runUsage 同模式）
+  /** 需求线（thread）运行态：该 run 的产物目录与需求线 id。旧 run 无 threadId → 产物仍落 runDir（兼容）。 */
+  private artifactDirs = new Map<RunId, string>();
+  private runThreads = new Map<RunId, string>();
 
   constructor(private deps: EngineDeps) {}
 
@@ -132,12 +140,22 @@ export class LoopEngine {
     path: PathId,
     request: string,
     onCreated?: (runId: RunId) => void,
-    opts?: { tier?: Tier; waiveClarify?: boolean; waiveReason?: string; title?: string; parentRunId?: RunId; routeBy?: string; routeReason?: string },
+    opts?: { tier?: Tier; waiveClarify?: boolean; waiveReason?: string; title?: string; parentRunId?: RunId; routeBy?: string; routeReason?: string; threadId?: string },
   ): Promise<RunId> {
     // 契约 15：单活跃原子占位（wx 锁）取代 listRuns 检查——两实例并发 start 不再双双通过（TOCTOU）
     const { runId, runDir } = await this.deps.ledger.initRun(this.deps.projectRoot, path, request, opts?.title);
     await this.#acquireOrStop(runId, runDir);
     const rec = await this.deps.ledger.readRun(runDir);
+    if (opts?.threadId) {
+      // 需求线：同一需求的持续工作区——产物落 threadDir（跨 run 累积），runDir 只存 run.json/phase-history。
+      rec.threadId = opts.threadId;
+      this.runThreads.set(runId, opts.threadId);
+      this.artifactDirs.set(runId, threadDir(this.deps.projectRoot, opts.threadId));
+      const prior = readThread(this.deps.projectRoot, opts.threadId);
+      const prevRun = prior?.runIds.at(-1);
+      if (!rec.parentRunId && prevRun) rec.parentRunId = prevRun; // 同线自动承接，不依赖路由 followUp
+      addRunToThread(this.deps.projectRoot, opts.threadId, { id: runId, title: rec.title, request });
+    }
     if (opts?.parentRunId) {
       rec.parentRunId = opts.parentRunId; // 契约 24/A：承接轮落账；前轮产物目录注入指令（先读再动手）
       await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "INIT", to: "INIT", event: "context_attached", note: opts.parentRunId });
@@ -196,6 +214,10 @@ export class LoopEngine {
   async resume(runId: RunId): Promise<void> {
     const runDir = await this.deps.ledger.runDir(this.deps.projectRoot, runId);
     const rec = await this.deps.ledger.readRun(runDir);
+    if (rec.threadId) {
+      this.runThreads.set(runId, rec.threadId);
+      this.artifactDirs.set(runId, threadDir(this.deps.projectRoot, rec.threadId));
+    }
     // T38/E7：承接上下文从台账重建（不信内存——进程重启后 parentCtx 丢失，契约 24/A 不应降级）
     if (rec.parentRunId && !this.parentCtx.has(runId)) {
       try {
@@ -247,7 +269,7 @@ export class LoopEngine {
         type: "gate_opened",
         runId,
         gate: rec.currentState,
-        artifactPath: gate?.artifact === "mr" ? "MR 变更摘要" : join(basename(runDir), gate?.artifact ?? ""),
+        artifactPath: gate?.artifact === "mr" ? "MR 变更摘要" : this.#gateArtifactPath(runId, runDir, gate?.artifact ?? ""),
         ...(preview ? { preview } : {}),
         ...(gate?.artifact === "mr" ? { consequence: gateMrConsequence(rec.tier, preview) } : {}), // 交互 P1：同 drive 门禁分支
         ...(rounds > 0 ? { rounds, roundsCap: this.deps.config.gateChangeBudget } : {}),
@@ -316,6 +338,7 @@ export class LoopEngine {
   async #approveMr(runDir: string, rec: RunRecord): Promise<void> {
     if (this.#inPlace(rec)) return; // 契约 38：in-place 无 MR——批准即归档，改动留在当前分支（实施步已按 git 纪律提交）
     const runId = rec.id;
+    const adir = this.artifactDirs.get(runId) ?? runDir;
     // MR 描述富化（P3）：需求原话/路径/分级/产物指路写 mr-body.md（台账内可审计），--body-file 传入；写失败退回默认文案
     const bodyFile = join(runDir, "mr-body.md");
     try {
@@ -324,7 +347,7 @@ export class LoopEngine {
         rec.title ? `标题：${rec.title}` : "",
         `需求：${rec.request}`,
         `路径：${rec.path}${rec.tier ? `/${rec.tier}` : ""}`,
-        `产物：${join(basename(runDir), "design.md")} · ${join(basename(runDir), "tasks.md")}`,
+        `产物：${join(adir, "design.md")} · ${join(runDir, "tasks.md")}`,
       ].filter(Boolean).join("\n"));
     } catch {
       /* body 写失败：pushAndMr 退回 --body 默认文案 */
@@ -484,6 +507,65 @@ export class LoopEngine {
     this.#emit({ type: "run_stopped", runId, reason: "worktree 创建失败（run 已转 stopped，修复后可 --resume 续跑）" });
   }
 
+  /** 门禁展示用产物路径：需求线 run → 绝对共享工作区路径；旧 run → 保持 run 目录相对路径（兼容既有 UI/测试）。 */
+  #gateArtifactPath(runId: RunId, runDir: string, artifact: string): string {
+    const adir = this.artifactDirs.get(runId);
+    return adir ? join(adir, artifact) : join(basename(runDir), artifact);
+  }
+
+  /** 本步模型读写用的“运行目录”：产品交付物状态 → 需求线共享工作区；执行类状态 → runDir（run 专属）。 */
+  #modelDir(state: StateId, runId: RunId, runDir: string): string {
+    const adir = this.artifactDirs.get(runId);
+    return adir && THREAD_PRODUCT_STATES.has(state) ? adir : runDir;
+  }
+
+  /** 共享工作区的产物“本步新鲜度”指纹：文件/目录内容哈希（缺失计为 x）。
+   *  需求线跨 run 共享目录后，旧的同名产物可能让本步校验/门禁蒙混过关（模型没写本次产物）——用前后指纹
+   *  区分“本次新写/改写”与“沿用上一版”；旧 run（无 threadId）每步目录独立，不受影响。 */
+  #artifactFingerprint(targets: string[]): string {
+    const h = createHash("sha256");
+    const walk = (p: string, rel: string): void => {
+      try {
+        const st = statSync(p, { bigint: true });
+        h.update(`m:${st.mtimeNs}:${st.ctimeNs}:${st.size}:${st.ino}\0`); // 重写相同内容也换 mtime → 视为本次已更新
+        if (st.isDirectory()) {
+          h.update(`d:${rel}\0`);
+          for (const name of readdirSync(p).sort()) walk(join(p, name), rel ? `${rel}/${name}` : name);
+        } else {
+          h.update(`f:${rel}\0`);
+          h.update(readFileSync(p));
+          h.update("\0");
+        }
+      } catch {
+        h.update(`x:${rel}\0`); // 缺失/不可读
+      }
+    };
+    for (const t of targets) walk(t, basename(t));
+    return h.digest("hex");
+  }
+
+  /** 本 run 首次进入某状态时的产物基线（落 runDir 的隐藏文件，resume 后仍有效——避免“上次已写好但进程中断，
+   *  续跑不重写”被误判为陈旧；重试/门禁打回也不重置基线）。 */
+  #artifactBaseline(runDir: string, key: string, targets: string[]): string {
+    const file = join(runDir, ".artifact-baselines.json");
+    let map: Record<string, string> = {};
+    try {
+      const raw = JSON.parse(readFileSync(file, "utf8")) as unknown;
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) map = raw as Record<string, string>;
+    } catch {
+      /* 首建/损坏：重建基线文件 */
+    }
+    if (!Object.prototype.hasOwnProperty.call(map, key)) {
+      map[key] = this.#artifactFingerprint(targets);
+      try {
+        writeFileSync(file, JSON.stringify(map, null, 2));
+      } catch {
+        /* 基线落盘失败仍按当前内存值校验（不阻塞步骤） */
+      }
+    }
+    return map[key]!;
+  }
+
   private async drive(runDir: string, def: PathDef): Promise<void> {
     const runId = (await this.deps.ledger.readRun(runDir)).id;
     const token = Symbol(runId); // 本代际令牌：同 run 的旧 drive（挂在 ask 上）凭它识别自己已被 resume 取代
@@ -565,7 +647,7 @@ export class LoopEngine {
         rec.status = "gate"; // 契约 3：死等 decide，模型不能自我放行
         rec.gateSinceTs = now(); // 停车可见性：decide 任一决议即清（统计/前端提示用）
         await this.deps.ledger.writeRun(runDir, rec);
-        let artifactPath = gate.artifact === "mr" ? "MR 变更摘要" : join(basename(runDir), gate.artifact);
+        let artifactPath = gate.artifact === "mr" ? "MR 变更摘要" : this.#gateArtifactPath(runId, runDir, gate.artifact);
         if (state === "GATE_DESIGN" && rec.criticVerdict === "pass") artifactPath += "（critic 已通过）"; // 契约 35：人审时评审结论随门禁块可见
         const inPlace = this.#inPlace(rec);
         const preview = gate.artifact === "mr" ? await this.deps.git.mrPreview(inPlace ? this.deps.projectRoot : rec.worktree ?? "", inPlace ? "HEAD" : rec.baseSha) : undefined;
@@ -633,7 +715,7 @@ export class LoopEngine {
         // P2 节点制衡（契约 35）：CRITIC 审 design——有未解决阻断项 = 引擎打回 DESIGN（有界，gateChangeBudget 同源），
         // 通过/无裁决才放行到 GATE_DESIGN（是否自动批准仍由 gateAutoReason 按策略判，模型无权自我放行不变）
         if (state === "CRITIC") {
-          const verdict = readCriticVerdict(runDir);
+          const verdict = readCriticVerdict(this.artifactDirs.get(runId) ?? runDir);
           rec.criticVerdict = verdict;
           // verdict → 人读裁决说明（无阻断项节=critic.md 残缺，同样不放行）
           const verdictNote = (() => {
@@ -652,7 +734,7 @@ export class LoopEngine {
               this.#emit({ type: "run_stopped", runId, reason: `设计评审打回已达上限（${rounds}/${this.deps.config.gateChangeBudget}）——run 转 stopped；--resume 可续` });
               return;
             }
-            const blocked = criticBlockedItems(runDir);
+            const blocked = criticBlockedItems(this.artifactDirs.get(runId) ?? runDir);
             this.machineFail.set(runId, `设计评审阻断项（critic 第 ${rounds}/${this.deps.config.gateChangeBudget} 轮）：${blocked.join("；")}——逐项修正 design.md`);
             rec.currentState = "DESIGN";
             await this.deps.ledger.writeRun(runDir, rec);
@@ -698,6 +780,7 @@ export class LoopEngine {
 
   /** 工作态分发：IMPLEMENT 解析 tasks.md 逐任务执行；其余状态单步。 */
   async #runWorkState(runDir: string, runId: RunId, def: PathDef, state: StateId, request: string, worktree?: string, tier?: Tier): Promise<StepResult> {
+    const adir = this.artifactDirs.get(runId) ?? runDir; // 需求线 run 的产物在共享工作区；旧 run 仍在 runDir
     if (state === "VERIFY") {
       // T38/A1②：tasks.md 验收命令升格为 pinned——模型无权自选/省略/复合；含恒真式的验收命令在引擎侧剔除并落史（PLAN 产物缺陷可见）
       const tasksPath = join(runDir, "tasks.md");
@@ -717,9 +800,12 @@ export class LoopEngine {
     if (state === "PLAN") return this.#runPlan(runDir, runId, def, request, worktree, tier);
     if (state === "PROTOTYPE") {
       // 原型死链机器校验（v0.5）：页面互跳走不通 = 页面不存在——与 PLAN checkbox 同谱系的格式契约
+      const protoDir = join(adir, "prototype");
+      const before = this.#artifactBaseline(runDir, "PROTOTYPE:prototype", [protoDir]);
       const r = await this.#runStep(runDir, runId, def, state, request, worktree, undefined, tier);
       if (!r.ok) return r;
-      const defect = prototypeLinkDefect(join(runDir, "prototype"));
+      const stale = existsSync(protoDir) && this.#artifactFingerprint([protoDir]) === before;
+      const defect = prototypeLinkDefect(protoDir) ?? (stale ? "prototype/ 未在本次步骤更新（沿用共享工作区上一版）——必须重写原型页" : null);
       if (defect) {
         this.machineFail.set(runId, `原型死链/产物缺陷：${defect}`);
         this.#emit({ type: "run_warning", runId, note: `PROTOTYPE 产物校验失败：${defect}` });
@@ -805,9 +891,14 @@ export class LoopEngine {
    *  节骨架此前只是提示词约定，模型写成一坨长文也能放行；缺陷按普通 step_fail 扣 budget（有界），
    *  原因注入重试指令（machineFail）；文件不存在不在此判（产物非空校验归 step-runner）。 */
   async #runArtifactState(runDir: string, runId: RunId, def: PathDef, state: StateId, request: string, worktree: string | undefined, tier: Tier | undefined): Promise<StepResult> {
+    const adir = this.artifactDirs.get(runId) ?? runDir;
+    const file = ARTIFACT_FILE[state]!;
+    const target = join(adir, file);
+    const before = this.#artifactBaseline(runDir, `${state}:doc`, [target]);
     const r = await this.#runStep(runDir, runId, def, state, request, worktree, undefined, tier);
     if (!r.ok) return r;
-    const defect = artifactDefect(state, runDir, tier);
+    const stale = existsSync(target) && this.#artifactFingerprint([target]) === before;
+    const defect = artifactDefect(state, adir, tier) ?? (stale ? `${file} 未在本次步骤更新（沿用共享工作区上一版）——必须重写该产物` : null);
     if (!defect) return r;
     this.machineFail.set(runId, defect);
     this.#emit({ type: "run_warning", runId, note: `${state} 产物校验失败：${defect}` });
@@ -818,9 +909,12 @@ export class LoopEngine {
    *  不得放行到 IMPLEMENT——旧版 parseUnchecked=0 被当作「全部勾完」，IMPLEMENT 3ms 零工作 ok:true 自我放行。
    *  缺陷按普通 step_fail 扣 budget（有界），原因注入重试指令；文件不存在仍走 IMPLEMENT 的「无清单则单步」鲁棒降级（既有契约，测试①依赖）。 */
   async #runPlan(runDir: string, runId: RunId, def: PathDef, request: string, worktree: string | undefined, tier: Tier | undefined): Promise<StepResult> {
+    const target = join(runDir, "tasks.md");
+    const before = this.#artifactBaseline(runDir, "PLAN:tasks", [target]);
     const r = await this.#runStep(runDir, runId, def, "PLAN", request, worktree, undefined, tier);
     if (!r.ok) return r;
-    const defect = planDefect(runDir) ?? planTraceDefect(runDir);
+    const stale = existsSync(target) && this.#artifactFingerprint([target]) === before;
+    const defect = planDefect(runDir) ?? planTraceDefect(runDir) ?? (stale ? "tasks.md 未在本次步骤更新（沿用上一版）——必须重写任务清单" : null);
     if (!defect) return r;
     this.machineFail.set(runId, defect);
     this.#emit({ type: "run_warning", runId, note: `PLAN 产物校验失败：${defect}` });
@@ -926,9 +1020,16 @@ export class LoopEngine {
         preamble: this.deps.resources.preamble(),
         workingDir,
         role: roleFor(state),
-        // T38/A2：自报产物解析根——运行目录（design.md 等文档）、工作目录（IMPLEMENT 代码文件）、
+        // T38/A2：自报产物解析根——产物目录（需求线共享工作区 / 旧 run 的 runDir）、工作目录（IMPLEMENT 代码文件）、
         // 项目根（E2E v4：模型常自报 .genpi/runs/... 项目根相对路径，缺此根会误判产物不存在）
-        artifactRoots: [runDir, def.needsWorktree && worktree ? worktree : this.deps.projectRoot, this.deps.projectRoot],
+        artifactRoots: [
+          ...new Set([
+            this.#modelDir(state, runId, runDir),
+            this.artifactDirs.get(runId) ?? runDir,
+            def.needsWorktree && worktree ? worktree : this.deps.projectRoot,
+            this.deps.projectRoot,
+          ]),
+        ],
         ...(verifyCommands?.length ? { verifyCommands } : {}),
         ...(sessionKey ? { sessionKey } : {}),
       };
@@ -988,11 +1089,18 @@ export class LoopEngine {
   }
 
   async #instruction(state: StateId, runId: RunId, request: string, runDir: string, tier?: Tier, def?: PathDef, workingDir?: string): Promise<string> {
+    const adir = this.artifactDirs.get(runId) ?? runDir;
+    const threadId = this.runThreads.get(runId);
+    const modelDir = this.#modelDir(state, runId, runDir);
+    const runScopedNote =
+      threadId && modelDir !== adir && ["PLAN", "IMPLEMENT", "VERIFY", "DEBUG", "FIX"].includes(state)
+        ? `# 本 run 专属执行文件目录（tasks.md / diagnosis-latest.md 写这里，不要写共享工作区）: ${runDir}`
+        : "";
     const steering = (this.steering.get(runId) ?? []).join("\n");
     const machineFail = this.machineFail.get(runId); // 引擎判的产物缺陷（当前仅 PLAN 校验）：重试指令必须说明，否则模型盲重跑
     this.steering.set(runId, []);
     const qa = this.qa.get(runId) ?? "";
-    const parent = this.parentCtx.get(runId);
+    const parent = threadId ? undefined : this.parentCtx.get(runId); // 需求线 run 用累积上下文；旧 run 保留一跳承接
     const recent = await this.deps.ledger.recentConversation(this.deps.projectRoot, this.deps.config.memory?.recent ?? 5); // 契约 24/E + 40：滚动背景条数可配
     let followupHint = "";
     if (parent) {
@@ -1018,10 +1126,31 @@ export class LoopEngine {
     const facts = existsSync(factsPath) ? trimFactsForInjection(readFileSync(factsPath, "utf8"), this.deps.config.memory?.factsBudget ?? 3000) : "";
     // 契约 44：仓库结构图（git ls-files 摘要，≤1200 字符，5 分钟缓存）——改文件前先定位，勿凭空猜路径
     const repoMap = await this.#repoMap(workingDir ?? this.deps.projectRoot);
+    // 需求线：累积上下文（共享产物目录 + 已有产物 + 此前阶段）——取代旧的一跳前轮上下文。
+    let threadContext = "";
+    if (threadId) {
+      const thread = readThread(this.deps.projectRoot, threadId);
+      if (thread) {
+        const priorRuns = [] as { id: string; path?: PathId; title?: string; status?: string; currentState?: string }[];
+        for (const id of thread.runIds.filter((x) => x !== runId).slice(-8)) {
+          try {
+            const dir = await this.deps.ledger.runDir(this.deps.projectRoot, id);
+            const r = await this.deps.ledger.readRun(dir);
+            priorRuns.push({ id: r.id, path: r.path, title: r.title, status: r.status, currentState: r.currentState });
+          } catch {
+            /* 前序 run 已清理：跳过（产物目录仍在需求线中） */
+          }
+        }
+        threadContext = formatThreadContext(thread, adir, priorRuns);
+      }
+    }
     return [
       `# 状态任务：${STATE_INSTRUCTIONS[state] ?? state}`,
       `# 需求：${request}`,
-      `# 运行目录: ${runDir}`,
+      `# 运行目录: ${modelDir}`,
+      runScopedNote,
+      threadId && modelDir !== adir ? `# 需求线共享产物目录（design.md/requirements.md/prd.md 等在此，先读已有产物）: ${adir}` : "",
+      threadContext,
       facts ? `# 项目事实（.genpi/facts.md——已验证过的命令与项目约定，直接用，勿重复探索）\n${facts}` : "",
       repoMap ? `# 仓库结构（git ls-files 摘要——改文件前先据此定位，勿凭空猜路径）\n${repoMap}` : "",
       qa ? `# 已有问答上下文\n${qa}` : "",
@@ -1033,7 +1162,7 @@ export class LoopEngine {
       this.gateNote.get(runId) ? `# 门禁打回意见（上一轮门禁打回，必须逐条落实）\n${this.gateNote.get(runId)}` : "",
       state === "REPRODUCE" && isStackTrace(request) ? "# 原始报错即复现目标（契约 39）：需求原话里的堆栈就是要复现的错——先原样跑出它（命令/步骤常在报错上文），再进入根因分析" : "",
       state === "CLARIFY" && (this.deps.config.clarifyMode ?? "grill") === "batch" ? "# 澄清模式：batch——一次性列齐全部澄清问题（每行 ❓ ≤5 个），不要逐轮追问" : "",
-      state === "CRITIC" && existsSync(join(runDir, "requirements.md")) ? "# 评审基准：运行目录 requirements.md（逐条对照其功能需求与验收标准；它已被用户确认，优先于需求原话）" : "",
+      state === "CRITIC" && existsSync(join(adir, "requirements.md")) ? "# 评审基准：运行目录 requirements.md（逐条对照其功能需求与验收标准；它已被用户确认，优先于需求原话）" : "",
       tier === "t2" && state === "DESIGN" ? "# T2 高风险（契约 20）：design.md 必须含「回滚预案」节——失败如何回退、影响面与止血步骤" : "",
       tier === "t2" && state === "REVIEW" ? "# T2 高风险（契约 20）：审查在 spec/quality 两轴外增加安全轴——认证/鉴权/加密/注入/越权/敏感信息泄露" : "",
       ARTIFACT_STATES.has(state) ? "# 产物文档标题用简短动宾短语概括目标（≤12字），禁止照抄需求原话" : "",

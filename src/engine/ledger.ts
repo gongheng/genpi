@@ -28,6 +28,8 @@ export interface RoutingLogEntry {
   text: string;
   /** 路由分歧回流（校准闭环）：by=model 且 soft 启发式路径与模型不一致时的启发式路径值（router.routeRequest 落定） */
   conflictWith?: string;
+  /** 模型路由失败原因（429/超时/解析失败等）：by=heuristic 时记录，避免静默降级无法排查 */
+  routerError?: string;
 }
 
 /** 单活跃锁内容。owner/pid 为 2026-12-27 审查新增：旧版锁没有这两个字段。 */

@@ -9,6 +9,7 @@ import type { SessionUpdate } from "@agentclientprotocol/sdk";
 import type { Bootstrapped, BootstrapOptions } from "../engine/bootstrap";
 import { isResumable } from "../engine/ledger";
 import { GenpiActiveRunError } from "../engine/loop-engine";
+import { createThread, currentThread, setCurrentThread } from "../engine/threads";
 import { isQuestionShaped, parsePrefix, routeRequest } from "../router";
 import { artifactPreview, escapeAction, routeUserInput, splitRoutingBuffer, type InputPhase } from "../tui/app";
 import { fmtRoute, formatHistoryLines, gateHint, GATE_PREVIEW_RE, GENPI_STOP_RE } from "../tui/screens";
@@ -85,6 +86,8 @@ export class Conversation {
   private routingBuffer: string[] = [];
   /** 最近完成轮（契约 24/A：followUp 承接目标） */
   private lastDone: { runId: string; request: string } | null = null;
+  /** 当前需求线（与 TUI 同一份 .genpi/threads 数据）：同一需求跨 run 共享产物与累积上下文 */
+  private currentThreadId: string | null = null;
   private gatePreview: () => string = () => "（无预览）";
   /** 打开的工作回合（至多一个：单活跃 run）：停点到达时以停止原因结算。chat 回合各自持有 Turn，不入此槽——
    *  并发的续答/缓冲补发与工作回合互不误结算 */
@@ -97,6 +100,7 @@ export class Conversation {
     private sendUpdate: (u: SessionUpdate) => void,
   ) {
     this.ctx = { yaml: createYamlFilter(), projectRoot: deps.projectRoot };
+    this.currentThreadId = currentThread(deps.projectRoot)?.id ?? null;
     this.#booted = deps.bootstrap({
       projectRoot: deps.projectRoot,
       home: deps.home,
@@ -234,8 +238,12 @@ export class Conversation {
         return;
       }
       void ledger // 写失败绝不阻塞路由
-        .appendRouting(this.deps.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: text.slice(0, 64), ...(route.conflictWith ? { conflictWith: route.conflictWith } : {}) })
+        .appendRouting(this.deps.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: text.slice(0, 64), ...(route.conflictWith ? { conflictWith: route.conflictWith } : {}), ...(route.routerError ? { routerError: route.routerError.slice(0, 160) } : {}) })
         .catch(() => {});
+      if (route.routerError) {
+        const err = route.routerError.replace(/\s+/g, " ").slice(0, 120);
+        this.say(`⚠ 路由模型不可用：${err}——已用关键词规则兜底（问句默认直答；可用 0-6 前缀强制指定路线）`);
+      }
       if (route.path === "chat") {
         // 只读直答（T27）：回合由自己的回答结算；流式期相位仍为 routing——此时的输入入缓冲（T5 同款），cancel 目标为 chat 会话
         const r = await this.chatTurn(route.text, false, true);
@@ -258,6 +266,12 @@ export class Conversation {
       const jitHint =
         !parsePrefix(text).path && (route.path === "research" || route.path === "prd") && isQuestionShaped(text) ? "\n💡 这类问答可用前缀 0 直答（不建 run、不落文档）" : "";
       this.say(fmtRoute(route.path, route.reason, route.by, { tier: route.tier, waive: route.waive, title: route.title, followUp: route.followUp }) + jitHint);
+      if (!this.currentThreadId) {
+        const th = createThread(this.deps.projectRoot, route.title?.trim() || route.text);
+        this.currentThreadId = th.id;
+        setCurrentThread(this.deps.projectRoot, th.id);
+        this.say(`🧵 需求线「${th.title}」——产物与上下文跨阶段累积`);
+      }
       this.emit({ sessionUpdate: "session_info_update", title: route.title }); // 线程标题 = run 标题（SHOULD）
       this.#phase = "run";
       this.exitChat(); // 工作路径退出问答粘性（在途/排队的续答作废，只读会话随之 dispose）
@@ -281,6 +295,7 @@ export class Conversation {
           parentRunId: route.followUp && this.lastDone ? this.lastDone.runId : undefined,
           routeBy: route.by,
           routeReason: route.reason,
+          threadId: this.currentThreadId ?? undefined,
         },
       );
     })().catch((e) => {
@@ -343,12 +358,23 @@ export class Conversation {
     this.currentRunId = runId;
     this.#phase = "run";
     const turn = this.waitTurn();
-    void this.#booted.engine.resume(runId).catch((e) => {
-      this.say(`⚠ ${String(e)}`);
-      this.currentRunId = null;
-      this.#phase = "idle";
-      this.endTurn("end_turn");
-    });
+    void (async () => {
+      try {
+        const rec = await this.ledger.readRun(await this.ledger.runDir(this.deps.projectRoot, runId));
+        this.currentThreadId = rec.threadId ?? null;
+        setCurrentThread(this.deps.projectRoot, this.currentThreadId);
+      } catch {
+        /* 台账不可读：engine.resume 会报错 */
+      }
+      try {
+        await this.#booted.engine.resume(runId);
+      } catch (e) {
+        this.say(`⚠ ${String(e)}`);
+        this.currentRunId = null;
+        this.#phase = "idle";
+        this.endTurn("end_turn");
+      }
+    })();
     return turn;
   }
 

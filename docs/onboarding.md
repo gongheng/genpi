@@ -25,7 +25,7 @@
 
 读懂下面五个概念，就读懂了 genpi 的一半：
 
-1. **run**：一次需求交付的完整循环。唯一实体，台账落盘于 `<项目根>/.genpi/runs/<runId>/`（runId 形如 `20261031-1632-feature-add-login`）。同一项目同时**最多一个活跃 run**（契约 15，`active.lock` wx 原子占位 + 实例 owner token：同一 run 被另一进程实例 resume 也被拒；崩溃残留按 pid 不可达判定，经 claim 仲裁原子接管）。
+1. **需求线（thread）与 run**：`thread` 是同一需求的持续工作区（`<项目根>/.genpi/threads/<threadId>/`）——原型、PRD、设计、计划等产品交付物跨 run 累积，每步注入「已有产物 + 此前阶段」上下文；`run` 是该需求的一次阶段执行/审计记录（`.genpi/runs/<runId>/` 存 run.json/phase-history 以及 `tasks.md`/`diagnosis-latest.md` 等 run 专属执行文件——不跨 run 复用）。TUI/ACP 同一会话自动绑定同一条需求线，重启默认续最近线，`/genpi-new-thread` 开新线；旧 run 无 threadId → 产物仍在原 run 目录（兼容）。同一项目同时**最多一个活跃 run**（契约 15，`active.lock` wx 原子占位 + 实例 owner token：同一 run 被另一进程实例 resume 也被拒；崩溃残留按 pid 不可达判定，经 claim 仲裁原子接管）。
 2. **路径（path）× 状态机**：需求路由到五条路径之一（另设 chat 闲聊放行出口），每条路径是一张**纯数据转移表**（`src/engine/paths.ts`）：
 
    ```text
@@ -144,7 +144,8 @@ TUI 内交互速查：
 | `escape` | 中断当前步骤（不扣预算，run 转 stopped 可续跑）。**run 相位全程生效**——等首 token/建会话/长工具调用/任务间隙等无流式窗口也可中断；Q&A 等待期同样生效；**依赖引导（如 npm ci）执行中也能杀命令**（AbortSignal，置 stopped 且 resume 重试引导——日常手感#2）；**兼容 Kitty 键盘协议终端**（ESC 是 `\x1b[27u` 非裸 `\x1b`，经 pi-tui matchesKey 判定——旧裸字节比法在 Kitty/WezTerm/Ghostty/新版 iTerm 下完全死键） |
 | `/genpi-stop` | 废弃当前 run（台账保留） |
 | `/genpi log [n]` | 当前/最近 run 转移史尾部（路由/推进/预算/诊断留痕，T30） |
-| `/genpi-runs`（空闲期） | genpi run 历史选择器：列当前项目台账（可续跑在前，标题/路径/节点/状态/时间）；选中后可继续运行（仅可续跑 run）/查看详情/转移历史/产物位置。pi 的 `/resume` 在编辑器提交层被内置处理（扩展拦截不到）且只列 pi 对话会话 |
+| `/genpi-runs`（空闲期） | genpi run 历史选择器：列当前项目台账（可续跑在前，标题/路径/节点/状态/时间）；选中后可继续运行（仅可续跑 run）/切换到所属需求线/归入当前需求线（迁移旧 run 交付物到共享工作区）/查看详情/转移历史/产物位置。pi 的 `/resume` 在编辑器提交层被内置处理（扩展拦截不到）且只列 pi 对话会话 |
+| `/genpi-new-thread` | 开始新的需求线（旧需求线的共享工作区与产物保留；下一次工作创建新的 `.genpi/threads/<id>/`） |
 | `/model` `/theme` `/resume` 等 | pi 原生命令照常可用（`/resume` 只列 pi 对话会话，不含 genpi run 台账） |
 
 ---

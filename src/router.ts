@@ -20,6 +20,8 @@ export interface RouteResult {
   /** 路由分歧回流（校准闭环）：模型分支时启发式 soft 路径与模型的分歧值（heuristic 路径）；一致则无此字段。
    *  落 routing.jsonl 供校准抽样——分歧不是错误（偏置反转后边际案例归 chat），但连续分歧的规则该被审视。 */
   conflictWith?: PathId | "chat";
+  /** 模型路由失败原因（429/超时/解析失败等）：非空 = 本次退回关键词规则兜底——必须落史/上屏，不能静默。 */
+  routerError?: string;
 }
 
 const RESEARCH_ZH = /调研|调查|研究|对比|选型|可行性|分析一下|方案比较/i;
@@ -45,6 +47,8 @@ const CHORE_ZH = /升级.{0,8}(依赖|SDK|包|npm|pi\b)|(依赖|SDK|npm|包).{0,
 const CHORE_EN = /\bbump[-_ ]?\w*|\bdependency\s*(bump|upgrade)\b|\bupgrade\s+(the\s+)?dep(s|endencies|endency|s|endenc|endenc\w*)\b|\bupgrade\s+(the\s+)?(npm\s+)?packages?\b|\brevert\b/i;
 const PROTOTYPE_ZH = /原型|mockup|线框|wireframe/i;
 const PROTOTYPE_EN = /\bprototype\b|\bmockup\b|\bwireframe\b/i;
+/** 实施计划/落地意图（模型失败兜底）：即便句子里带 PRD/原型关键词，也不是“再写一份 PRD”，而是进入 feature 计划/实施。 */
+const PLAN_IMPL_ZH = /实施计划|实现计划|下一步.{0,6}计划|制定.{0,10}(实施|实现|计划)|计划并实现|落地实施|开始实现|进入实现/i;
 const WAIVE_ZH = /验收标准|验收命令|复现步骤|复现命令|无需澄清|不用问/i;
 const WAIVE_EN = /acceptance\s+(criteria|command|commands)|repro(duction)?\s+(steps?|command|commands)|no\s+clarification/i;
 const CHAT_ZH = /^(你好|您好|在吗|谢谢|多谢|感谢|好的|嗯+|再见|拜拜|辛苦了)[!！。.~～\s]*$/i;
@@ -111,7 +115,12 @@ export function deterministicSignals(request: string): DeterministicSignals {
 export function softPath(request: string): { path: Exclude<RouteResult["path"], "chat"> | "chat"; reason: string } {
   if (gated(CHAT_ZH, CHAT_EN, request.trim())) return { path: "chat", reason: "问候/闲聊，直接对话" };
   if (isStackTrace(request)) return { path: "bugfix", reason: "命中堆栈特征（贴报错直达修复，契约 39）" };
+  // 问答/讨论守卫（模型失败兜底）：没有明确交付指令的问题不再按关键词落成 prototype/prd/research 文件
+  if (isQaLikeForRouting(request)) return { path: "chat", reason: "问答/讨论，无明确交付指令——只读直答（不建 run 不落文件）" };
   if (gated(RESEARCH_ZH, RESEARCH_EN, request)) return { path: "research", reason: "命中调研类关键词" };
+  if (PLAN_IMPL_ZH.test(request) && !/(写|出|生成|撰写).{0,8}(PRD|需求文档)/i.test(request)) {
+    return { path: "feature", reason: "实施计划/落地意图（基于已有产物继续，不是再产 PRD）" };
+  }
   if (gated(PRD_ZH, PRD_EN, request)) return { path: "prd", reason: "命中 PRD 类关键词" };
   if (gated(BUGFIX_ZH, BUGFIX_EN, request)) return { path: "bugfix", reason: "命中修复类关键词" };
   // 契约 30：修复/调研类优先于 ops（「修复合并分支后的报错」仍 bugfix）；问句形不进 ops
@@ -151,6 +160,33 @@ export function isQuestionShaped(text: string): boolean {
     /(是什么|是啥|是干嘛的|是干什么的|什么意思|什么作用|干嘛用|有什么区别|有啥区别)[?？!！。.~～\s]*$/i.test(t);
   const deliverable = /(改|加|删|修|实现|重构|迁移|部署|上线|创建|新建|搭|建|写份?|生成)/.test(t);
   return question && !deliverable;
+}
+
+/** 关键词兜底时的问答/讨论守卫（模型路由失败时生效；bias：无明确交付指令的问答/讨论 → chat，不建 run 不产文件）。
+ *  与 isQuestionShaped 的区别：显式“先不落文档/交互沟通”直接判讨论；以工作指令开头的问句仍按工作
+ *  （“能不能加个日志？”→工作）；“为什么这里要迁移？”这类原因问句即使含工作动词也按问答。 */
+export function isQaLikeForRouting(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  // 以明确工作/交付指令开头 → 不是问答（“能不能加个日志？”“帮我修一下”）
+  const startsWork =
+    /^(?:请|麻烦|帮我|给我|能不能|可不可以|能否|可以)?\s*(?:帮我|给我)?\s*(?:改|加上?|删|去掉|修复|修一下|修|实现|重构|迁移|部署|上线|创建|新建|搭|建|写|生成|输出|做一?个|开发|优化|补一?个|处理一?下|看看|看一下|检查一?下)/.test(t);
+  if (startsWork) return false;
+  // English polite work requests（can you add… / please fix…）仍按工作；否则英文问句全部按问答
+  const startsWorkEn =
+    /^(?:please\s+)?(?:can you|could you|would you|will you)?\s*(?:add|fix|implement|create|build|write|generate|refactor|migrate|deploy|update|remove|delete|make|change|optimize|review)\b/i.test(t);
+  if (startsWorkEn) return false;
+  // 明确的“只讨论/先不落文档/交互沟通/你在说什么”类意图
+  const discussIntent = /先不落文档|不落文档|先别写|不要写(文档|文件|代码)|只讨论|只聊|交互沟通|沟通一下|你说的|你刚才|我并没有看到|没看到/.test(t);
+  if (discussIntent) return true;
+  // 问句形态：含问号、疑问词开头、或“是什么/是干嘛的/怎么安装”类问法
+  if (/[?？]/.test(t)) return true;
+  if (/^(什么|怎么|为什么|为何|如何|哪个|哪些|谁|啥|几|多少|是不是|有没有|请问)/.test(t)) return true;
+  if (/^(what|how|why|when|where|which|who|is|are|does|do|should)\b/i.test(t)) return true;
+  if (/\b(explain|what is|how to|how do|why does|why is|tell me)\b/i.test(t)) return true;
+  if (/(是什么|是啥|是干嘛的|是干什么的|干嘛的|什么作用|什么意思|有什么用|有什么区别|有啥区别)[?？!！。.~～\s]*$/i.test(t)) return true;
+  if (/(怎么|如何)(安装|使用|配置|升级|卸载)/.test(t)) return true;
+  return false;
 }
 
 /** 契约 24/A 兜底（语言门控）：指代词命中且存在上轮才承接——soft 层，仅 routeRequest 兑底分支消费。 */
@@ -311,6 +347,7 @@ export async function routeRequest(
     return { path, reason: "前缀指定", by: "prefix", tier: chore ? "t0" : "t1", waive: false, title: polishTitle(text), text };
   }
   let r: RouteResult;
+  let routerError: string | undefined;
   try {
     const m = await classify(text, { lastRun: opts.lastRun }, { model: opts.routerModel }); // T38/F8：models.router 小快模型降路由延迟与成本
     // 混合判定（实测模型对 waive 不稳定：同一「复现步骤/验收」请求 5 种配置 2 否 3 是；启发式关键词稳定）：
@@ -323,12 +360,13 @@ export async function routeRequest(
     r = { ...m, waive: m.waive || d.waive, tier: chore && m.tier !== "t2" ? "t0" : maxTier(m.tier, d.tier) };
     const soft = softPath(text); // 分歧回流（校准闭环）：soft 层与模型分歧不改判，只留痕供 routing.jsonl 校准
     if (soft.path !== m.path) r.conflictWith = soft.path;
-  } catch {
+  } catch (e) {
+    routerError = e instanceof Error ? e.message : String(e);
     r = heuristicRoute(text);
     if (opts.lastRun && isFollowUpShaped(text)) r = { ...r, followUp: true }; // 兜底：有上轮 + 指代词命中才承接
   }
   if (opts.allowCodePaths === false && r.path !== "research" && r.path !== "prd" && r.path !== "chat" && r.path !== "prototype") {
-    return { path: "research", tier: "t1", waive: false, title: r.title, reason: "当前目录无 git，仅调研/PRD/原型路径可用（feature/bugfix 需隔离分支，ops 需 git 仓库）", by: "heuristic", text };
+    return { path: "research", tier: "t1", waive: false, title: r.title, reason: "当前目录无 git，仅调研/PRD/原型路径可用（feature/bugfix 需隔离分支，ops 需 git 仓库）", by: "heuristic", text, ...(routerError ? { routerError } : {}) };
   }
-  return { ...r, title: r.title || polishTitle(text), text }; // 分类器丢 title→本地修饰兑底（不信任空标题）
+  return { ...r, title: r.title || polishTitle(text), text, ...(routerError ? { routerError } : {}) }; // 分类器丢 title→本地修饰兑底（不信任空标题）
 }
