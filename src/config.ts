@@ -42,6 +42,7 @@ export type GatePolicy = "always" | "t2only" | "never";
  *  通过才自动批准、T2 仍人审）；prd/mr 只有人工/自动两档。
  *  未知键与非法值警告后忽略（对齐既有「配置写错不再静默」精神），不阻塞其余配置。 */
 export interface GatesConfig {
+  req?: "always" | "never";
   design?: "always" | "t2only" | "critic" | "never";
   prd?: "always" | "never";
   mr?: "always" | "never";
@@ -62,7 +63,7 @@ function normalizeGates(raw: unknown, source: string, warnings: string[]): Gates
     if (d === "always" || d === "t2only" || d === "critic" || d === "never") out.design = d;
     else warnings.push(`gates.design 值无效（${String(o.design)}）：可用 always / t2only / critic / never，已忽略`);
   }
-  for (const k of ["prd", "mr"] as const) {
+  for (const k of ["req", "prd", "mr"] as const) {
     const v = str(o[k]);
     if (v === undefined) continue;
     if (v === "always" || v === "never") out[k] = v;
@@ -70,7 +71,7 @@ function normalizeGates(raw: unknown, source: string, warnings: string[]): Gates
     else warnings.push(`gates.${k} 值无效（${String(o[k])}）：可用 always / never，已忽略`);
   }
   for (const k of Object.keys(o)) {
-    if (k !== "design" && k !== "prd" && k !== "mr") warnings.push(`gates.${k} 不是可配置门禁（design/prd/mr），已忽略`);
+    if (k !== "design" && k !== "req" && k !== "prd" && k !== "mr") warnings.push(`gates.${k} 不是可配置门禁（req/design/prd/mr），已忽略`);
   }
   return out;
 }

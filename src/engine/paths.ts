@@ -3,7 +3,7 @@ import type { GatesConfig } from "../config";
 import type { CriticVerdict, PathId, StateId, StepRole, Tier } from "../types";
 
 export interface GateDef {
-  artifact: "design.md" | "conclusion.md" | "prd.md" | "mr";
+  artifact: "requirements.md" | "design.md" | "conclusion.md" | "prd.md" | "mr";
   approveTo: StateId;
   requestChangesTo: StateId;
 }
@@ -25,12 +25,13 @@ export const PATHS: Record<PathId, PathDef> = {
     needsWorktree: true,
     // T28a：IMPLEMENT→REVIEW→VERIFY——代码不审不送 MR（对齐原工作流与 bugfix 链；T0 微改动不设分级审，风险与审查重量对等）
     // P2 节点制衡（契约 35）：DESIGN 后新增 CRITIC——设计评审 agent 对照需求核 design.md，阻断项引擎打回（有界）
-    states: ["INIT", "CLARIFY", "DESIGN", "CRITIC", "GATE_DESIGN", "PLAN", "IMPLEMENT", "REVIEW", "VERIFY", "GATE_MR", "ARCHIVE", "DONE"],
+    states: ["INIT", "CLARIFY", "GATE_REQ", "DESIGN", "CRITIC", "GATE_DESIGN", "PLAN", "IMPLEMENT", "REVIEW", "VERIFY", "GATE_MR", "ARCHIVE", "DONE"],
     // 契约 20：T0 微改动短链（无澄清/设计/评审/计划/设计批准/审查，仅 MR 门禁）；T2 链同 T1，指令强化由引擎注入
     tierChains: {
       t0: ["INIT", "IMPLEMENT", "VERIFY", "GATE_MR", "ARCHIVE", "DONE"],
     },
     gates: {
+      GATE_REQ: { artifact: "requirements.md", approveTo: "DESIGN", requestChangesTo: "CLARIFY" },
       GATE_DESIGN: { artifact: "design.md", approveTo: "PLAN", requestChangesTo: "DESIGN" },
       GATE_MR: { artifact: "mr", approveTo: "ARCHIVE", requestChangesTo: "IMPLEMENT" },
     },
@@ -115,6 +116,7 @@ export function gateAutoReason(state: StateId, gates: GatesConfig | undefined, t
     if (p === "t2only" && tier !== "t2") return `gates.design=t2only 且 tier=${tier ?? "t1"}`;
     return null;
   }
+  if (state === "GATE_REQ" && g.req === "never") return "gates.req=never"; // 契约 41：需求确认门默认人工（要严格的就是这里）
   if (state === "GATE_PRD" && g.prd === "never") return "gates.prd=never";
   if (state === "GATE_MR" && g.mr === "never") return "gates.mr=never";
   return null;

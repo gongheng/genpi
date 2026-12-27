@@ -92,7 +92,7 @@ describe("artifacts.missingSections", () => {
   });
 
   it("⑧ 状态映射：仅产物状态有文件；缺陷文案含文件名与缺失节（三处同措辞的源）", () => {
-    expect(Object.keys(ARTIFACT_FILE).sort()).toEqual(["CRITIC", "DESIGN", "PRD", "RESEARCH"]); // 契约 35：CRITIC 产出 critic.md
+    expect(Object.keys(ARTIFACT_FILE).sort()).toEqual(["CLARIFY", "CRITIC", "DESIGN", "PRD", "RESEARCH"]); // 契约 35/41：CRITIC→critic.md · CLARIFY→requirements.md
     expect(ARTIFACT_FILE.PLAN).toBeUndefined(); // tasks.md 归契约 25
   });
 });
@@ -138,5 +138,14 @@ describe("critic 裁决（契约 35）", () => {
   it("missingSections：critic.md 缺节不放行（与 design.md 同机制）", () => {
     expect(missingSections("critic.md", "# 评审\n## 阻断项\n无\n")).toEqual(["覆盖矩阵"]);
     expect(missingSections("critic.md", pass)).toEqual([]);
+  });
+});
+
+describe("requirements.md 节契约（契约 41）", () => {
+  it("六必需节：背景与目标/范围内/范围外/功能需求/验收标准/开放问题", () => {
+    const full = "# 需求\n## 背景与目标\n为什么\n## 范围内\n做 A\n## 范围外\n不做 B\n## 功能需求\nMUST-1\n## 验收标准\n可测\n## 开放问题\n无\n";
+    expect(missingSections("requirements.md", full)).toEqual([]);
+    expect(missingSections("requirements.md", "# 需求\n## 背景与目标\nx\n## 范围内\n")).toContain("范围外");
+    expect(ARTIFACT_FILE.CLARIFY).toBe("requirements.md");
   });
 });

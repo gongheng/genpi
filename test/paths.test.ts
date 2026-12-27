@@ -78,3 +78,16 @@ describe("gateAutoReason critic 档（契约 35）", () => {
     expect(gateAutoReason("GATE_DESIGN", { design: "never" }, "t2", undefined)).toBe("gates.design=never");
   });
 });
+
+describe("GATE_REQ 需求确认门（契约 41）", () => {
+  it("链位置：CLARIFY 与 DESIGN 之间；t0/bugfix 无；gates.req=never 自动批准", () => {
+    const chain = chainFor(PATHS.feature, "t1");
+    expect(chain.indexOf("GATE_REQ")).toBe(chain.indexOf("CLARIFY") + 1);
+    expect(chain[chain.indexOf("GATE_REQ") + 1]).toBe("DESIGN");
+    expect(chainFor(PATHS.feature, "t0").includes("GATE_REQ")).toBe(false);
+    expect(chainFor(PATHS.bugfix, undefined).includes("GATE_REQ")).toBe(false);
+    expect(isValidState(PATHS.feature, "t1", "GATE_REQ")).toBe(true);
+    expect(gateAutoReason("GATE_REQ", { req: "never" }, "t1")).toBe("gates.req=never");
+    expect(gateAutoReason("GATE_REQ", {}, "t1")).toBeNull(); // 缺省人工（需求环节要严格）
+  });
+});

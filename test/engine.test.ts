@@ -113,9 +113,11 @@ describe("LoopEngine", () => {
     const runId = await engine.start("feature", w.request);
 
     expect(w.events.at(-1)?.type).toBe("gate_opened");
-    await engine.decide(runId, { kind: "approve" });
-    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_DESIGN", "GATE_MR"]);
-    await engine.decide(runId, { kind: "approve" });
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认 → 停 GATE_DESIGN
+    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_REQ", "GATE_DESIGN"]);
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_REQ", "GATE_DESIGN", "GATE_MR"]); // GATE_MR 开门
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
     expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
 
     const entered = w.events.filter((e) => e.type === "state_entered").map((e) => (e as { state: string }).state);
@@ -147,7 +149,7 @@ describe("LoopEngine", () => {
     expect(w.events.length).toBe(len); // 无新事件
     const run = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8"));
     expect(run.status).toBe("gate");
-    expect(run.currentState).toBe("GATE_DESIGN");
+    expect(run.currentState).toBe("GATE_REQ"); // 契约 41：第一道人工门 = 需求确认
   });
 
   it("③ fail budget：FIX 连败 3 次 → STOP，不无限重试（契约 6）", async () => {
@@ -168,10 +170,11 @@ describe("LoopEngine", () => {
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", w.request);
     await engine.decide(runId, { kind: "request_changes", note: "补时区说明" });
-    // 回 DESIGN 重跑 → 再次到 GATE_DESIGN
+    // 契约 41：request_changes 在 GATE_REQ → 回 CLARIFY 重新澄清 → 再次到 GATE_REQ
     expect(w.events.filter((e) => e.type === "gate_opened")).toHaveLength(2);
-    await engine.decide(runId, { kind: "approve" });
-    await engine.decide(runId, { kind: "approve" });
+    await engine.decide(runId, { kind: "approve" }); // GATE_REQ
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
     const run = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8"));
     expect(run.status).toBe("done");
     expect(run.budget.DESIGN).toBeUndefined(); // 从未扣减
@@ -189,7 +192,8 @@ describe("LoopEngine", () => {
     const deps2 = { ...w.deps, emit: (e: EngineEvent) => events2.push(e) };
     const e2 = new LoopEngine(deps2);
     await e2.resume(runId);
-    expect(events2[0]).toMatchObject({ type: "gate_opened", gate: "GATE_DESIGN" });
+    expect(events2[0]).toMatchObject({ type: "gate_opened", gate: "GATE_REQ" }); // 契约 41：第一道门 = 需求确认
+    await e2.decide(runId, { kind: "approve" });
     await e2.decide(runId, { kind: "approve" });
     await e2.decide(runId, { kind: "approve" });
     expect(events2.at(-1)).toMatchObject({ type: "run_done" });
@@ -220,8 +224,9 @@ describe("IMPLEMENT 逐任务循环", () => {
     const implementCalls: string[] = [];
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", "定时发布");
-    await engine.decide(runId, { kind: "approve" });
-    await engine.decide(runId, { kind: "approve" });
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
     const runDir = join(w.projectRoot, ".genpi", "runs", runId);
     expect(implementCalls).toHaveLength(2);
     expect(implementCalls[0]).toContain("# 本任务");
@@ -245,6 +250,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", "x");
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     await engine.decide(runId, { kind: "approve" }); // 过 GATE_DESIGN 才到 PLAN/IMPLEMENT
     const runDir = join(w.projectRoot, ".genpi", "runs", runId);
     expect(w.events.find((e) => e.type === "run_stopped")).toBeTruthy();
@@ -312,6 +318,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     const w = makeWorld((spec) => (spec.state === "VERIFY" ? { result: ok([], [{ command: "npm test", exitCode: 0, outputTail: "ok" }]) } : { result: ok() }));
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", "加功能");
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     await engine.decide(runId, { kind: "approve" }); // 过 GATE_DESIGN
     const mrGate = w.events.find((e) => e.type === "gate_opened" && (e as { gate: string }).gate === "GATE_MR") as { preview?: string };
     expect(mrGate?.preview).toContain("fake: 改动");
@@ -402,8 +409,9 @@ describe("IMPLEMENT 逐任务循环", () => {
     const runId = await engine.start("feature", w.request, undefined, { tier: "t2" });
     const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8"));
     expect(rec.tier).toBe("t2");
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认 → DESIGN
     expect(w.runner.calls.find((s) => s.state === "DESIGN")?.instruction).toContain("回滚预案");
-    await engine.decide(runId, { kind: "approve" }); // REVIEW 在 GATE_DESIGN 之后：批准才继续
+    await engine.decide(runId, { kind: "approve" }); // 过 GATE_DESIGN 才到 REVIEW
     expect(w.runner.calls.find((s) => s.state === "REVIEW")?.instruction).toContain("安全轴"); // T28a：feature 链亦有 REVIEW（T2 安全轴随链生效）
     expect(w.runner.calls.find((s) => s.state === "REVIEW")?.role).toBe("reviewer");
     expect(w.runner.calls.some((s) => s.state === "CLARIFY")).toBe(true); // 链同 T1，不短链
@@ -460,7 +468,8 @@ describe("IMPLEMENT 逐任务循环", () => {
     const rid2 = await new LoopEngine(makeWorld(() => ({ result: ok() })).deps).start("research", "现在什么进度"); // 无 title：回退原话 slug（向后兼容）
     expect(rid2).toContain("现在什么进度");
     const w3 = makeWorld(() => ({ result: ok() }));
-    await new LoopEngine(w3.deps).start("feature", "加导出", undefined, { tier: "t1" });
+    const rid3 = await new LoopEngine(w3.deps).start("feature", "加导出", undefined, { tier: "t1" });
+    await new LoopEngine(w3.deps).decide(rid3, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认 → DESIGN
     expect(w3.runner.calls.find((s) => s.state === "DESIGN")?.instruction).toContain("禁止照抄需求原话"); // 产物标题指令注入
     const ridEmpty = await new LoopEngine(makeWorld(() => ({ result: ok() })).deps).start("research", "空标题兜底原话", undefined, { tier: "t1", title: "" }); // 空串 title：兑底原话 slug（T23：?? 只挡 nullish）
     expect(ridEmpty).toContain("空标题兜底原话");
@@ -483,6 +492,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", w.request);
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
     await engine.decide(runId, { kind: "approve" }); // GATE_MR
     const entered = w.events.filter((e) => e.type === "state_entered").map((e) => (e as { state: string }).state);
@@ -505,7 +515,8 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const engine2 = new LoopEngine(w2.deps);
     const rid2 = await engine2.start("feature", w2.request);
-    await engine2.decide(rid2, { kind: "approve" });
+    await engine2.decide(rid2, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
+    await engine2.decide(rid2, { kind: "approve" }); // GATE_DESIGN
     const stopped = w2.events.find((e) => e.type === "run_stopped");
     expect(stopped).toBeTruthy();
     expect((stopped as { reason: string }).reason).toContain("DEBUG");
@@ -573,6 +584,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", "两任务");
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     await engine.decide(runId, { kind: "approve" }); // 过 GATE_DESIGN 进 PLAN→IMPLEMENT（T2 连败在 GATE_MR 前即 STOP）
     const budgets = w.events.filter((e) => e.type === "budget_changed").map((e) => (e as { remaining: number }).remaining);
     expect(budgets).toEqual([2, 2, 1, 0]); // T1 败(2)→成功重置→T2 败(2,1,0)
@@ -624,6 +636,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const eng = new LoopEngine(w.deps);
     const rid = await eng.start("feature", "带验收的任务");
+    await eng.decide(rid, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     await eng.decide(rid, { kind: "approve" }); // 过 GATE_DESIGN 进 PLAN→…→VERIFY
     const verifyCall = w.runner.calls.find((c) => c.state === "VERIFY");
     expect(verifyCall?.verifyCommands).toEqual(["node test.js"]); // 恒真式被剔除
@@ -742,6 +755,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     const re = w.deps.git.ensureWorktree.bind(w.deps.git);
     w.deps.git = { ...w.deps.git, ensureWorktree: async (root, id, p, d) => (ensureCount++, re(root, id, p, d)) };
     const runId = await new LoopEngine(w.deps).start("feature", "跑完的 run");
+    await new LoopEngine(w.deps).decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     await new LoopEngine(w.deps).decide(runId, { kind: "approve" }); // 过 GATE_DESIGN
     await new LoopEngine(w.deps).decide(runId, { kind: "approve" }); // 过 GATE_MR → DONE
     const runDir = join(w.projectRoot, ".genpi", "runs", runId);
@@ -911,7 +925,8 @@ describe("IMPLEMENT 逐任务循环", () => {
       if (spec.state === "DESIGN") return { result: { ...ok(["design.md"]), sessionId: "sid-design" } };
       return { result: { ...ok(), sessionId: "sid-shared" } }; // 多步同一 id → 去重
     });
-    const runId = await new LoopEngine(w.deps).start("feature", w.request); // 停在 GATE_DESIGN
+    const runId = await new LoopEngine(w.deps).start("feature", w.request);
+    await new LoopEngine(w.deps).decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认 → CRITIC 亦执行
     const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { sessionIds: string[] };
     expect(rec.sessionIds).toEqual(["sid-clarify-1", "sid-clarify-2", "sid-design", "sid-shared"]); // 发生序，无重复（CRITIC 与后续态共用 sid-shared）
     const w2 = makeWorld(() => ({ result: { ...fail, sessionId: "sid-fail" } })); // 失败步也收：审计不依赖成败
@@ -982,6 +997,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", "x");
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     await engine.decide(runId, { kind: "approve" }); // 过 GATE_DESIGN：PLAN fail→重试 ok→IMPLEMENT 逐任务→停 GATE_MR
     expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" });
     const plans = w.runner.calls.filter((c) => c.state === "PLAN");
@@ -1022,7 +1038,8 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", "x");
-    await engine.decide(runId, { kind: "approve" });
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
+    await engine.decide(runId, { kind: "approve" }); // 过 GATE_DESIGN
     const runDir = join(w.projectRoot, ".genpi", "runs", runId);
     const rec0 = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
     expect(rec0.status).toBe("stopped");
@@ -1056,7 +1073,8 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", "x");
-    await engine.decide(runId, { kind: "approve" });
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
+    await engine.decide(runId, { kind: "approve" }); // 过 GATE_DESIGN
     const runDir = join(w.projectRoot, ".genpi", "runs", runId);
     writeFileSync(join(runDir, "tasks.md"), "## 任务 1\n- 标题式\n");
     await engine.resume(runId);
@@ -1084,6 +1102,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", "x");
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN 后继续到 GATE_MR
     expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" });
     const designs = w.runner.calls.filter((c) => c.state === "DESIGN");
@@ -1136,7 +1155,8 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const engt = new LoopEngine(wt.deps);
     const runT = await engt.start("feature", "改认证", undefined, { tier: "t2" });
-    await engt.decide(runT, { kind: "approve" });
+    await engt.decide(runT, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
+    await engt.decide(runT, { kind: "approve" }); // 过 GATE_DESIGN
     expect(wt.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" });
     expect(wt.runner.calls.filter((c) => c.state === "DESIGN")).toHaveLength(2);
     expect(wt.runner.calls.filter((c) => c.state === "DESIGN")[1].instruction).toContain("回滚预案");
@@ -1194,8 +1214,9 @@ describe("IMPLEMENT 逐任务循环", () => {
     const a = mk("mr", true);
     const e1 = new LoopEngine(a.deps);
     const r1 = await e1.start("feature", "加功能");
-    await e1.decide(r1, { kind: "approve" });
-    await e1.decide(r1, { kind: "approve" });
+    await e1.decide(r1, { kind: "approve" }); // 契约 41：GATE_REQ
+    await e1.decide(r1, { kind: "approve" }); // GATE_DESIGN
+    await e1.decide(r1, { kind: "approve" }); // GATE_MR
     const rec1 = JSON.parse(readFileSync(join(runDirOf(a, r1), "run.json"), "utf8"));
     expect(rec1.status).toBe("done");
     expect(a.mergeCalls).toEqual([{ projectRoot: a.projectRoot, worktreeDir: rec1.worktree, prUrl: "https://github.com/a/b/pull/7" }]);
@@ -1209,8 +1230,9 @@ describe("IMPLEMENT 逐任务循环", () => {
     const b = mk("manual", true);
     const e2 = new LoopEngine(b.deps);
     const r2 = await e2.start("feature", "加功能");
-    await e2.decide(r2, { kind: "approve" });
-    await e2.decide(r2, { kind: "approve" });
+    await e2.decide(r2, { kind: "approve" }); // 契约 41：GATE_REQ
+    await e2.decide(r2, { kind: "approve" }); // GATE_DESIGN
+    await e2.decide(r2, { kind: "approve" }); // GATE_MR
     expect(b.mergeCalls).toHaveLength(0);
     expect(b.events.some((e) => e.type === "run_notice" || e.type === "run_warning")).toBe(false);
     expect(readFileSync(join(runDirOf(b, r2), "phase-history.jsonl"), "utf8")).toContain('"event":"push_manual"');
@@ -1218,8 +1240,9 @@ describe("IMPLEMENT 逐任务循环", () => {
     const c = mk("mr", false);
     const e3 = new LoopEngine(c.deps);
     const r3 = await e3.start("feature", "加功能");
-    await e3.decide(r3, { kind: "approve" });
-    await e3.decide(r3, { kind: "approve" });
+    await e3.decide(r3, { kind: "approve" }); // 契约 41：GATE_REQ
+    await e3.decide(r3, { kind: "approve" }); // GATE_DESIGN
+    await e3.decide(r3, { kind: "approve" }); // GATE_MR
     expect(JSON.parse(readFileSync(join(runDirOf(c, r3), "run.json"), "utf8")).status).toBe("done");
     expect(readFileSync(join(runDirOf(c, r3), "phase-history.jsonl"), "utf8")).toContain('"event":"merge_failed"');
     expect(c.events.find((e) => e.type === "run_warning")).toMatchObject({ note: expect.stringContaining("https://github.com/a/b/pull/7") });
@@ -1242,8 +1265,9 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", w.request);
-    await engine.decide(runId, { kind: "approve" });
-    await engine.decide(runId, { kind: "approve" });
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
     const impl = w.runner.calls.filter((s) => s.state === "IMPLEMENT");
     expect(impl).toHaveLength(2); // 此前：全勾选短路，第二步不存在
     expect(impl[1].instruction).toContain("diagnosis-latest.md"); // 修复步携带诊断注入
@@ -1283,7 +1307,8 @@ describe("门禁策略（契约 32）", () => {
     const w = makeWorld(designHandler, "加定时发布", { config: { gates: { design: "never" } } });
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", w.request);
-    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_MR"]); // 仅剩 MR 一道人工门
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
+    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_REQ", "GATE_MR"]); // 设计门自动，仅剩 MR 一道人工门
     const entered = w.events.filter((e) => e.type === "state_entered").map((e) => (e as { state: string }).state);
     expect(entered.indexOf("PLAN")).toBeGreaterThan(entered.indexOf("DESIGN")); // DESIGN → PLAN 直通
     const history = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
@@ -1297,15 +1322,17 @@ describe("门禁策略（契约 32）", () => {
     const w1 = makeWorld(designHandler, "加密存储", { config: { gates: { design: "t2only" } } });
     const e1 = new LoopEngine(w1.deps);
     const r1 = await e1.start("feature", w1.request, undefined, { tier: "t1" });
-    expect(w1.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_MR"]);
-    await e1.decide(r1, { kind: "approve" });
+    await e1.decide(r1, { kind: "approve" }); // GATE_REQ（契约 41：需求确认）
+    await e1.decide(r1, { kind: "approve" }); // GATE_MR
+    expect(w1.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_REQ", "GATE_MR"]); // 契约 41：需求确认门照常
     const w2 = makeWorld(designHandler, "加密存储", { config: { gates: { design: "t2only" } } });
     const e2 = new LoopEngine(w2.deps);
     const r2 = await e2.start("feature", w2.request, undefined, { tier: "t2" });
-    expect(w2.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_DESIGN"]); // T2 设计门照常人工审
+    await e2.decide(r2, { kind: "approve" }); // GATE_REQ（契约 41：需求确认）
+    expect(w2.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_REQ", "GATE_DESIGN"]); // T2：设计门人工审
     await e2.decide(r2, { kind: "approve" });
-    expect(w2.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_DESIGN", "GATE_MR"]);
-    await e2.decide(r2, { kind: "approve" });
+    expect(w2.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_REQ", "GATE_DESIGN", "GATE_MR"]);
+    await e2.decide(r2, { kind: "approve" }); // GATE_MR
     expect(JSON.parse(readFileSync(join(w2.projectRoot, ".genpi", "runs", r2, "run.json"), "utf8")).status).toBe("done");
   });
 
@@ -1335,14 +1362,17 @@ describe("门禁策略（契约 32）", () => {
     const w = makeWorld(designHandler);
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", w.request);
-    expect(w.events.at(-1)?.type).toBe("gate_opened"); // 停在 GATE_DESIGN 死等
+    expect(w.events.at(-1)?.type).toBe("gate_opened"); // 停在 GATE_REQ 死等（契约 41：第一道门 = 需求确认）
     w.config.gates = { design: "never" }; // 用户中途改策略（deps.config 同一对象）
     await engine.resume(runId);
-    const opened = w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate);
-    expect(opened).toEqual(["GATE_DESIGN", "GATE_MR"]); // 设计门不再重开；链尾 GATE_MR 照常人工开门
+    let opened = w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate);
+    expect(opened).toEqual(["GATE_REQ", "GATE_REQ"]); // 需求门重开（设计门已改 never 不重开）
+    await engine.decide(runId, { kind: "approve" }); // 确认需求 → 设计门自动 → GATE_MR 人工收尾
+    opened = w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate);
+    expect(opened).toEqual(["GATE_REQ", "GATE_REQ", "GATE_MR"]);
     const entered = w.events.filter((e) => e.type === "state_entered").map((e) => (e as { state: string }).state);
     expect(entered).toContain("PLAN"); // 自动批准接续推进
-    await engine.decide(runId, { kind: "approve" }); // GATE_MR 仍人工收尾
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
     expect(JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")).status).toBe("done");
   });
 });
@@ -1358,6 +1388,7 @@ describe("交互 P1（GATE_MR 后果分级 + 批量问答）", () => {
     const w = makeWorld(designHandler);
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", w.request);
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     await engine.decide(runId, { kind: "approve" }); // 过设计门
     const mr = w.events.find((e) => e.type === "gate_opened" && (e as { gate: string }).gate === "GATE_MR") as { consequence?: string };
     expect(mr.consequence).toContain("自动 rebase 合并");
@@ -1420,14 +1451,15 @@ describe("防死循环加固（2026-12-27 审查）", () => {
     const runDir = join(w.projectRoot, ".genpi", "runs", runId);
     const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
     expect(run.status).toBe("stopped");
-    expect(run.gateRounds.GATE_DESIGN).toBe(2);
+    expect(run.gateRounds.GATE_REQ).toBe(2); // 契约 41：第一道门 = 需求确认，打回轮次记在它上面
     const history = readFileSync(join(runDir, "phase-history.jsonl"), "utf8");
     expect(history).toContain("gate_change_cap");
     // resume 重开门禁：approve/reject/s 不受限——人的控制权保留，可走完
     await engine.resume(runId);
-    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_DESIGN" });
-    await engine.decide(runId, { kind: "approve" });
-    await engine.decide(runId, { kind: "approve" });
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_REQ" });
+    await engine.decide(runId, { kind: "approve" }); // GATE_REQ
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
     expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
   });
 
@@ -1475,8 +1507,9 @@ describe("防死循环加固（2026-12-27 审查）", () => {
     let run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
     expect(run.setupFailures).toBe(1);
     expect(run.needsSetup).toBe(true);
-    // 批准过设计门 → VERIFY 失败 budget(1) 耗尽 → 停在非门禁态（resume 才会重试引导）
-    await engine.decide(runId, { kind: "approve" });
+    // 需求确认（契约 41）→ 过设计门 → VERIFY 失败 budget(1) 耗尽 → 停在非门禁态（resume 才会重试引导）
+    await engine.decide(runId, { kind: "approve" }); // GATE_REQ
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
     expect(w.events.some((e) => e.type === "run_stopped")).toBe(true);
     // 连续 resume：每次重试引导失败计数 +1（VERIFY 仍败，budget 0 停 run）
     await engine.resume(runId);
@@ -1507,7 +1540,8 @@ describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
       return { result: ok() };
     });
     const engine = new LoopEngine(w.deps);
-    const runId = await engine.start("feature", w.request); // 停在 GATE_DESIGN
+    const runId = await engine.start("feature", w.request);
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认 → DESIGN→CRITIC→停 GATE_DESIGN
     const roles = Object.fromEntries(w.runner.calls.map((c) => [c.state, c.role]));
     expect(roles).toMatchObject({ CLARIFY: "clarifier", DESIGN: "designer", CRITIC: "reviewer" }); // P1 节点角色化
     const critic = w.runner.calls.find((c) => c.state === "CRITIC")!;
@@ -1535,8 +1569,9 @@ describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
       return { result: ok() };
     }, "加定时发布", { config: { gates: { design: "critic" } } });
     const runId = await new LoopEngine(w.deps).start("feature", w.request);
+    await new LoopEngine(w.deps).decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" }); // 直达 MR 门
-    expect(w.events.filter((e) => e.type === "gate_opened")).toHaveLength(1); // GATE_DESIGN 未开门
+    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_REQ", "GATE_MR"]); // GATE_DESIGN 未开门（评审代审）
     const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
     expect(hist).toContain('"event":"gate_auto"');
     expect(hist).toContain("gates.design=critic 且 critic 通过");
@@ -1555,6 +1590,7 @@ describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
       return { result: ok() };
     }, "加定时发布", { config: { gates: { design: "critic" } } });
     const runId = await new LoopEngine(w.deps).start("feature", w.request);
+    await new LoopEngine(w.deps).decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     const designCalls = w.runner.calls.filter((c) => c.state === "DESIGN");
     expect(designCalls).toHaveLength(2); // 打回真重跑
     expect(designCalls[1].instruction).toContain("设计评审阻断项");
@@ -1565,7 +1601,7 @@ describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
     const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
     expect(hist).toContain('"event":"critic_blocked"');
     expect(hist).toContain('"event":"gate_auto"'); // 第二轮通过后自动放行
-    expect(w.events.filter((e) => e.type === "gate_opened")).toHaveLength(1); // 仍只有 GATE_MR
+    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_REQ", "GATE_MR"]); // GATE_DESIGN 未开门
 
     // b) 每轮都阻断 + gateChangeBudget=1：第二次阻断超上限 → stopped 可续
     const w2 = makeWorld((spec) => {
@@ -1576,6 +1612,7 @@ describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
       return { result: ok() };
     }, "加定时发布", { config: { gates: { design: "critic" }, gateChangeBudget: 1 } });
     const rid2 = await new LoopEngine(w2.deps).start("feature", w2.request);
+    await new LoopEngine(w2.deps).decide(rid2, { kind: "approve" }); // GATE_REQ（契约 41：需求确认）
     const rec2 = JSON.parse(readFileSync(join(w2.projectRoot, ".genpi", "runs", rid2, "run.json"), "utf8")) as { status: string };
     expect(rec2.status).toBe("stopped");
     expect(w2.events.some((e) => e.type === "run_stopped" && (e as { reason: string }).reason.includes("设计评审打回已达上限"))).toBe(true);
@@ -1593,6 +1630,7 @@ describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
     }, "加定时发布", { config: { gates: { design: "critic" } } });
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", w.request, undefined, { tier: "t2" });
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认
     expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_DESIGN" }); // 人审
     expect((w.events.at(-1) as { artifactPath: string }).artifactPath).toContain("critic 已通过"); // 契约 35：门禁块（TUI/ACP）可见评审结论
     const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { criticVerdict?: string };
@@ -1600,7 +1638,7 @@ describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
     const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
     expect(hist).toContain("critic 已通过"); // 门禁块上下文含评审结论
     await engine.decide(runId, { kind: "approve" }); // 人批准 → 后续无 GATE_DESIGN 二次门
-    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_DESIGN", "GATE_MR"]);
+    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_REQ", "GATE_DESIGN", "GATE_MR"]);
     // 决议后裁决清账：打回场景由新一轮 CRITIC 重出
     const rec2 = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { criticVerdict?: string };
     expect(rec2.criticVerdict).toBeUndefined();
@@ -1694,5 +1732,66 @@ describe("贴报错直达与记忆注入（契约 39/40）", () => {
     expect(first.instruction).toContain("最新的背景行");
     expect(first.instruction).not.toContain("最早的背景行"); // recent=1：只注入 1 条
     void runId;
+  });
+});
+
+describe("需求确认门 GATE_REQ（契约 41）", () => {
+  it("㊿g CLARIFY 产物校验：requirements.md 缺节不放行，补齐后进 GATE_REQ 人审；req=never 自动批准", async () => {
+    const w = makeWorld((spec, n) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "CLARIFY") {
+        writeFileSync(join(runDir, "requirements.md"), n === 1 ? "# 需求\n只有一句话，没有节结构。\n" : "# 需求\n## 背景与目标\n时区错误\n## 范围内\n修复导出\n## 范围外\n不重构\n## 功能需求\nMUST 用 UTC\n## 验收标准\n`npm test` 过\n## 开放问题\n无\n");
+        return { result: ok(["requirements.md"]) };
+      }
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    // 第一轮缺节 → CLARIFY fail（budget 内重试，原因注入）
+    const clarifies = w.runner.calls.filter((c) => c.state === "CLARIFY");
+    expect(clarifies).toHaveLength(2);
+    expect(clarifies[1].instruction).toContain("requirements.md 缺少必需节");
+    // 第二轮补齐 → GATE_REQ 人审（缺省 always）
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_REQ" });
+    await engine.decide(runId, { kind: "approve" }); // 用户确认需求
+    // CRITIC 基准升级：requirements.md 存在时指令带评审基准提示
+    expect(w.runner.calls.find((c) => c.state === "CRITIC")?.instruction).toContain("评审基准");
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+  });
+
+  it("㊿h gates.req=never：需求门自动批准不摆人工门（gate_auto 落史）；澄清只跑一轮", async () => {
+    const w = makeWorld((spec) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "CLARIFY") writeFileSync(join(runDir, "requirements.md"), "# 需求\n## 背景与目标\n时区\n## 范围内\n修复\n## 范围外\n无\n## 功能需求\nMUST UTC\n## 验收标准\ntest 过\n## 开放问题\n无\n");
+      return { result: ok() };
+    }, "加定时发布", { config: { gates: { req: "never" } } });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    expect(w.events.some((e) => e.type === "run_notice" && (e as { note: string }).note.includes("GATE_REQ"))).toBe(true);
+    expect(w.events.some((e) => e.type === "gate_opened" && (e as { gate: string }).gate === "GATE_REQ")).toBe(false); // 不摆人工门
+    expect(w.runner.calls.filter((c) => c.state === "CLARIFY")).toHaveLength(1); // 澄清一轮即过（自动批准语义）
+    // 流程停在 GATE_DESIGN（design 缺省人工）——request_changes 回 DESIGN（gate 表语义不变）
+    await engine.decide(runId, { kind: "request_changes", note: "验收标准要可执行" });
+    expect(w.runner.calls.filter((c) => c.state === "DESIGN").length).toBe(2); // 真重跑设计
+    const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+    expect(hist).toContain('"event":"gate_request_changes"');
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+  });
+
+  it("㊿i 豁免 = 原话即规格：waive 时连 GATE_REQ 一起跳过直入 DESIGN", async () => {
+    const w = makeWorld(() => ({ result: ok() }));
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request, undefined, { tier: "t1", waiveClarify: true, waiveReason: "附验收标准" });
+    expect(w.runner.calls[0]?.state).toBe("DESIGN");
+    const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+    expect(hist).toContain("clarify_waived");
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN（首个人工门）
+    expect(w.events.some((e) => e.type === "gate_opened" && (e as { gate: string }).gate === "GATE_REQ")).toBe(false); // 豁免不摆需求门
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
   });
 });

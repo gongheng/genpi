@@ -67,7 +67,8 @@ TUI 内（单输入框，相位决定语义）：
   thinking.{<角色>}（off|minimal|low|medium|high|xhigh|max，按角色推理档位，缺省跟随全局）
   t0Mode（isolated|in-place）：微改动轻路径——in-place 当前分支直接改、GATE_MR 只本地确认不推送（opt-in）
   memory.recent（≥1 整数）：跨 run 滚动背景注入条数（缺省 5）；贴堆栈自动直达 bugfix 修复
-  gates（契约 32，门禁策略）：design: always|t2only|critic|never · prd/mr: always|never（缺省 always）
+  gates（契约 32/41，门禁策略）：req: always|never（需求确认门，缺省 always）·
+    design: always|t2only|critic|never · prd/mr: always|never
     例：{"gates":{"design":"critic"}} —— 设计评审 agent（CRITIC）通过即自动批准，阻断项自动打回，T2 仍人审；
     t2only=仅 T2 高风险人工审设计；mr=never=自动推送+合并（高风险，慎用）
 

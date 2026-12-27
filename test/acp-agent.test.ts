@@ -131,7 +131,7 @@ describe("ACP agent（T1 握手建会话）", () => {
     expect(h.updates.slice(before).some((u) => u.sessionUpdate === "available_commands_update")).toBe(true);
     const r = await h.promptText("genpi-restart-1", "加登录页");
     expect(r.stopReason).toBe("end_turn");
-    expect(h.textChunks()).toContain("GATE_DESIGN");
+    expect(h.textChunks()).toContain("GATE_REQ"); // 契约 41：第一道门 = 需求确认
   });
 
   it("⑧ idle 时 session/cancel 不抛且无 update；prompt 未知 sessionId → -32002", async () => {
@@ -178,14 +178,12 @@ describe("ACP agent（T2 引擎事件上线程）", () => {
     const text = h.textChunks();
     expect(text).toContain("路线 feature");
     expect(text).toContain("✓ CLARIFY");
-    expect(text).toContain("✓ DESIGN");
-    expect(text).toContain("⏸ GATE GATE_DESIGN");
-    expect(text).toContain("design.md");
+    expect(text).toContain("⏸ GATE GATE_REQ"); // 契约 41：需求确认门先于设计
     expect(text).not.toMatch(/\x1b/);
     expect(h.agent.sessions.get(sessionId)?.conversation?.phase).toBe("gate");
     const runs = await createFsLedger().listRuns(project);
     expect(runs).toHaveLength(1);
-    expect(runs[0]).toMatchObject({ status: "gate", currentState: "GATE_DESIGN", tier: "t1", title: "加登录页" });
+    expect(runs[0]).toMatchObject({ status: "gate", currentState: "GATE_REQ", tier: "t1", title: "加登录页" }); // 契约 41：需求确认门
   });
 
   it("⑫ t0「补一个测试」：短链 IMPLEMENT→VERIFY 到 GATE_MR 门禁块 end_turn；run.json tier=t0", async () => {
@@ -283,6 +281,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     await h.initialize();
     const { sessionId } = await h.newSession(project);
     const runId = await toFirstGate(sessionId, "加登录页");
+    await h.promptText(sessionId, "a"); // 契约 41：GATE_REQ 需求确认 → 停 GATE_DESIGN
     const before = h.updates.length;
     const r = await h.promptText(sessionId, "a");
     expect(r.stopReason).toBe("end_turn");
@@ -304,7 +303,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     const runId = await toFirstGate(sessionId, "加登录页");
     const r = await h.promptText(sessionId, "s");
     expect(r.stopReason).toBe("end_turn");
-    expect(runJson(project, runId)).toMatchObject({ status: "stopped", currentState: "GATE_DESIGN" });
+    expect(runJson(project, runId)).toMatchObject({ status: "stopped", currentState: "GATE_REQ" }); // 契约 41：第一道门 = 需求确认
     const hist = historyOf(project, runId);
     expect(hist).toContain('"event":"stopped"');
     expect(hist).not.toContain('"event":"gate_approve"'); // 决不落 decide：漏过去就是误合并
@@ -317,6 +316,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     await h.initialize();
     const { sessionId } = await h.newSession(project);
     const runId = await toFirstGate(sessionId, "加登录页");
+    await h.promptText(sessionId, "a"); // 契约 41：GATE_REQ 需求确认 → 停 GATE_DESIGN
     const before = h.updates.length;
     const r = await h.promptText(sessionId, "c 补时区");
     expect(r.stopReason).toBe("end_turn");
@@ -338,6 +338,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     await h.initialize();
     const { sessionId } = await h.newSession(project);
     const runId = await toFirstGate(sessionId, "加登录页");
+    await h.promptText(sessionId, "a"); // 契约 41：GATE_REQ 需求确认 → 停 GATE_DESIGN（预览 design.md）
     const before = h.updates.length;
     const r = await h.promptText(sessionId, "p");
     expect(r.stopReason).toBe("end_turn");
@@ -358,7 +359,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     const r = await h.promptText(sessionId, "再想想");
     expect(r.stopReason).toBe("end_turn");
     expect(turnText(before)).toContain("a 批准");
-    expect(runJson(project, runId)).toMatchObject({ status: "gate", currentState: "GATE_DESIGN" });
+    expect(runJson(project, runId)).toMatchObject({ status: "gate", currentState: "GATE_REQ" }); // 契约 41：第一道门 = 需求确认
     expect(h.agent.sessions.get(sessionId)?.conversation?.phase).toBe("gate");
   });
 
@@ -440,10 +441,10 @@ describe("ACP agent（T4 提问/中断/续跑/废弃/日志）", () => {
     expect(phaseOf(sessionId)).toBe("awaiting-answer");
     const before = h.updates.length;
     expect((await h.promptText(sessionId, "只要邮箱")).stopReason).toBe("end_turn");
-    expect(turnText(before)).toContain("⏸ GATE GATE_DESIGN");
+    expect(turnText(before)).toContain("⏸ GATE GATE_REQ"); // 契约 41：需求确认门
     expect(turnText(before)).not.toContain("❓"); // 已答的问题不再问
     const [run] = await createFsLedger().listRuns(project);
-    expect(runJson(project, run.id).currentState).toBe("GATE_DESIGN");
+    expect(runJson(project, run.id).currentState).toBe("GATE_REQ");
     for (const v of Object.values(runJson(project, run.id).budget)) expect(v).toBe(3);
     const clarify = runner.calls.filter((c) => c.state === "CLARIFY");
     expect(clarify).toHaveLength(2); // 问→答→重跑 CLARIFY（Q&A 重试）
@@ -640,7 +641,7 @@ describe("ACP agent（T5 回合打开期间的输入与并发护栏）", () => {
     expect(turnText(before)).toContain("已记录");
     release();
     expect((await a).stopReason).toBe("end_turn");
-    expect(turnText(before)).toContain("⏸ GATE GATE_DESIGN");
+    expect(turnText(before)).toContain("⏸ GATE GATE_REQ"); // 契约 41：第一道门 = 需求确认
     expect(runner.calls[0].instruction).toContain("加注释"); // 首步（CLARIFY）指令即携带路由期输入
     expect(classifyCalls).toBe(1); // 入队项随当前路由结果走，不重新路由
     expect(runDirs(project)).toHaveLength(1);
@@ -659,10 +660,10 @@ describe("ACP agent（T5 回合打开期间的输入与并发护栏）", () => {
     expect((await h.promptText(sessionId, "加登录页")).stopReason).toBe("end_turn");
     const text = h.textChunks();
     expect(text).toContain("⏹ 新需求优先，自动搁置（台账已存，可「继续」续跑）");
-    expect(text).toContain("⏸ GATE GATE_DESIGN");
+    expect(text).toContain("⏸ GATE GATE_REQ"); // 契约 41：第一道门 = 需求确认
     const runs = await createFsLedger().listRuns(project);
     expect(runs).toHaveLength(2);
-    expect(runs.find((r) => r.id === oldRunId)).toMatchObject({ status: "stopped", currentState: "GATE_DESIGN" });
+    expect(runs.find((r) => r.id === oldRunId)).toMatchObject({ status: "stopped", currentState: "GATE_REQ" });
     expect(readFileSync(join(project, ".genpi", "runs", oldRunId, "phase-history.jsonl"), "utf8")).toContain('"event":"stopped","note":"新需求优先，自动搁置"');
     expect(phaseOf(sessionId)).toBe("gate");
   });
@@ -806,7 +807,7 @@ describe("ACP agent（T6 chat 只读直答）", () => {
     fake.abort(); // 该续答同样挂着：放行（其 prompt 早已 end_turn，无回合待结算）
     const before2 = h.updates.length;
     expect((await h.promptText(sessionId, "1 加登录页")).stopReason).toBe("end_turn");
-    expect(turnText(before2)).toContain("⏸ GATE GATE_DESIGN");
+    expect(turnText(before2)).toContain("⏸ GATE GATE_REQ"); // 契约 41：第一道门 = 需求确认
     expect(fake.disposed).toBe(true); // 退出问答粘性（工作路径）：会话 dispose
     expect(await createFsLedger().listRuns(project)).toHaveLength(1);
   });
@@ -967,13 +968,11 @@ describe("ACP agent（回合结算归属：并发的 chat 回合 / 缓冲补发�
     const work = track(h.promptText(sessionId, "1 加登录页"));
     expect((await q2).stopReason).toBe("cancelled"); // 工作路径退出问答粘性：在途续答作废
     expect(fake.disposed).toBe(true);
-    await waitFor(() => runner.calls.some((c) => c.state === "DESIGN"));
-    await settleSoon();
-    expect(work.done).toBe(false); // run 在途：工作回合挂到停点
-    expect(phaseOf(sessionId)).toBe("run");
-    runner.release();
-    expect((await work.p).stopReason).toBe("end_turn");
-    expect(turnText(0)).toContain("⏸ GATE GATE_DESIGN");
+    // 契约 41：CLARIFY 后停在 GATE_REQ（需求确认）——不再到达 DESIGN 挂点
+    await waitFor(() => phaseOf(sessionId) === "gate");
+    expect((await work.p).stopReason).toBe("end_turn"); // 停点即结算
+    expect(runner.calls.some((c) => c.state === "CLARIFY")).toBe(true);
+    expect(turnText(0)).toContain("⏸ GATE GATE_REQ");
     expect(phaseOf(sessionId)).toBe("gate");
   });
 

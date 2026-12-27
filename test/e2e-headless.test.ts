@@ -104,6 +104,7 @@ describe("headless E2E", () => {
 
     const runId = await engine.start("feature", "修好测试");
     const runDir = join(project, ".genpi", "runs", runId);
+    await engine.decide(runId, { kind: "approve" }); // 契约 41：GATE_REQ 需求确认 → DESIGN
     expect(readFileSync(join(runDir, "design.md"), "utf8")).toContain("scheduled_at");
     await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN → … → GATE_MR
     await engine.decide(runId, { kind: "approve" }); // push + ARCHIVE → done

@@ -44,9 +44,9 @@ export interface EngineDeps {
 }
 
 export const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
-  CLARIFY: "澄清需求：就模糊点向用户提问（每行以 ❓ 开头），无问题则产出理解摘要",
+  CLARIFY: "澄清需求并产出 requirements.md（背景与目标/范围内/范围外/功能需求/验收标准/开放问题，节用 markdown 标题——缺节不放行）：先读仓库代码与事实卡，能自查的不问用户；只问会改变实现选择的问题（每行以 ❓ 开头，≤5 个）；问完或无疑问即产出 requirements.md 保存到运行目录（验收标准必须可测）",
   DESIGN: "写 design.md（动机与范围/技术方案/行为契约，节用 markdown 标题——缺节不放行），保存到运行目录",
-  CRITIC: "设计评审（只审不写）：读运行目录 design.md 对照需求逐条核对（需求覆盖/技术可行），产出 critic.md（## 覆盖矩阵：需求要点 ↔ 设计对应；## 阻断项：不解决就不能进计划的问题，每项一行 `- [ ] 描述`，无则写「无」——节用 markdown 标题，缺节不放行；阻断项会被引擎解析并打回 DESIGN）",
+  CRITIC: "设计评审（只审不写）：读运行目录 requirements.md（无则以需求原话为基准）与 design.md 逐条核对（需求覆盖/技术可行），产出 critic.md（## 覆盖矩阵：需求要点 ↔ 设计对应；## 阻断项：不解决就不能进计划的问题，每项一行 `- [ ] 描述`，无则写「无」——节用 markdown 标题，缺节不放行；阻断项会被引擎解析并打回 DESIGN）",
   PLAN: "基于 design.md 写 tasks.md（原子任务清单，每个任务一行以 `- [ ] ` 开头、行内含文件/步骤/验收命令——引擎按 `- [ ]` 行逐任务驱动 IMPLEMENT，无此格式不被接受；验收命令须可失败——优先裸命令（npm test/grep -q/diff），管道末段须为可断言命令（grep/test/diff/jq 等），echo/true/$(…)/末段 head|tail 管道会被机器剔除）",
   IMPLEMENT: "按 tasks.md 逐任务实现（TDD：先红后绿），完成后在 tasks.md 勾销",
   VERIFY: "运行项目验证命令（测试/构建/lint），逐条记录命令与 exit code。证据纪律：evidence 只能包含本步用 bash 工具真实逐条执行的命令——用 read 查看文件不算执行（要看内容就跑 cat）；探索性复合命令（含 ; 或 || 或 $(）不要写进 evidence，需要验证就单独重跑该命令",
@@ -63,7 +63,7 @@ export const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
 const QA_MAX_ROUNDS = 5;
 const now = () => new Date().toISOString();
 /** 产出文档的状态：指令强制标题用简短动宾短语，不复述需求原话（T22） */
-const ARTIFACT_STATES = new Set<StateId>(["DESIGN", "CRITIC", "PLAN", "PRD", "RESEARCH"]);
+const ARTIFACT_STATES = new Set<StateId>(["CLARIFY", "DESIGN", "CRITIC", "PLAN", "PRD", "RESEARCH"]);
 
 export class LoopEngine {
   private steering = new Map<RunId, string[]>();
@@ -147,7 +147,9 @@ export class LoopEngine {
     const chain = chainFor(def, rec.tier);
     if (opts?.waiveClarify && chain.includes("CLARIFY")) {
       // 契约 21：需求证据完整豁免澄清——直入后续态，理由落史（T0 短链无 CLARIFY 自然不触发）
-      rec.currentState = chain[chain.indexOf("CLARIFY") + 1];
+      // 契约 41：豁免 = 原话即规格（验收标准/复现命令已附），需求确认门一并跳过
+      const afterClarify = chain[chain.indexOf("CLARIFY") + 1];
+      rec.currentState = afterClarify === "GATE_REQ" ? chain[chain.indexOf("GATE_REQ") + 1] : afterClarify;
       await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "INIT", to: rec.currentState, event: "clarify_waived", note: opts.waiveReason ?? "路由判定需求证据完整" });
     }
     await this.deps.ledger.writeRun(runDir, rec);
@@ -893,6 +895,7 @@ export class LoopEngine {
       steering ? `# 用户新指示（steering）\n${steering}` : "",
       machineFail ? `# 上一步机器校验失败（必须修正）：${machineFail}` : "",
       state === "REPRODUCE" && isStackTrace(request) ? "# 原始报错即复现目标（契约 39）：需求原话里的堆栈就是要复现的错——先原样跑出它（命令/步骤常在报错上文），再进入根因分析" : "",
+      state === "CRITIC" && existsSync(join(runDir, "requirements.md")) ? "# 评审基准：运行目录 requirements.md（逐条对照其功能需求与验收标准；它已被用户确认，优先于需求原话）" : "",
       tier === "t2" && state === "DESIGN" ? "# T2 高风险（契约 20）：design.md 必须含「回滚预案」节——失败如何回退、影响面与止血步骤" : "",
       tier === "t2" && state === "REVIEW" ? "# T2 高风险（契约 20）：审查在 spec/quality 两轴外增加安全轴——认证/鉴权/加密/注入/越权/敏感信息泄露" : "",
       ARTIFACT_STATES.has(state) ? "# 产物文档标题用简短动宾短语概括目标（≤12字），禁止照抄需求原话" : "",

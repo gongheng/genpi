@@ -20,10 +20,11 @@ interface RequiredSection {
   readonly label: string;
 }
 
-export type ArtifactFile = "design.md" | "conclusion.md" | "prd.md" | "critic.md";
+export type ArtifactFile = "requirements.md" | "design.md" | "conclusion.md" | "prd.md" | "critic.md";
 
 /** 状态 → 产物文档 */
 export const ARTIFACT_FILE: Partial<Record<StateId, ArtifactFile>> = {
+  CLARIFY: "requirements.md",
   DESIGN: "design.md",
   CRITIC: "critic.md",
   RESEARCH: "conclusion.md",
@@ -41,6 +42,14 @@ const SECTIONS: Record<ArtifactFile, RequiredSection[]> = {
     { names: ["结论"], label: "结论" },
     { names: ["依据"], label: "依据" },
     { names: ["引用清单", "引用"], label: "引用清单" },
+  ],
+  "requirements.md": [
+    { names: ["背景与目标", "背景"], label: "背景与目标" },
+    { names: ["范围内", "范围"], label: "范围内" },
+    { names: ["范围外"], label: "范围外" },
+    { names: ["功能需求", "功能"], label: "功能需求" },
+    { names: ["验收标准", "验收"], label: "验收标准" },
+    { names: ["开放问题", "问题"], label: "开放问题" },
   ],
   "critic.md": [
     { names: ["覆盖矩阵", "矩阵"], label: "覆盖矩阵" },

@@ -26,7 +26,7 @@ export interface GateScreenState {
 
 // ---- 引擎子集（T3）----
 export type StateId =
-  | "INIT" | "CLARIFY" | "DESIGN" | "CRITIC" | "GATE_DESIGN" | "PLAN" | "IMPLEMENT" | "VERIFY"
+  | "INIT" | "CLARIFY" | "GATE_REQ" | "DESIGN" | "CRITIC" | "GATE_DESIGN" | "PLAN" | "IMPLEMENT" | "VERIFY"
   | "GATE_MR" | "ARCHIVE" | "DONE" | "EXECUTE"
   | "REPRODUCE" | "ROOT_CAUSE" | "FIX" | "REVIEW"
   | "RESEARCH" | "PRD" | "GATE_PRD" | "DEBUG" | "STOP";
