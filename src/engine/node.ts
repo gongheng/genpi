@@ -8,7 +8,7 @@ import { artifactDefect } from "./artifacts";
 import { STATE_INSTRUCTIONS, planDefect, type ResourceProvider } from "./loop-engine";
 import { roleFor } from "./paths";
 import type { ResolvedConfig } from "../config";
-import type { StateId, StepRunner, StepSpec, StepResult } from "../types";
+import type { StateId, StepEvent, StepRunner, StepSpec, StepResult } from "../types";
 
 /** 可独立直跑的节点（文档进/文档出，自包含）：IMPLEMENT/VERIFY/GATE_MR 不在——它们的价值来自
  *  worktree 隔离/pinned 验收命令/证据交叉/门禁这套链条，拎出来即退化成普通编码 agent。 */
@@ -135,7 +135,7 @@ export function strictDefect(state: StandaloneState, outDir: string): string | u
 }
 
 /** 单节点执行：组装 StepSpec 跑一步。事件静默（无聊天流）；成功与否 + 严格校验缺陷由调用方上报。 */
-export async function runNode(deps: NodeDeps, args: NodeArgs & { inDir?: string }): Promise<NodeRunResult> {
+export async function runNode(deps: NodeDeps, args: NodeArgs & { inDir?: string }, onEvent?: (e: StepEvent) => void): Promise<NodeRunResult> {
   const outDir = resolve(args.outDir);
   mkdirSync(outDir, { recursive: true }); // 直调（不经 CLI 校验面）同样就绪：模型落盘不该因目录缺失而失败
   const spec: StepSpec = {
@@ -148,7 +148,7 @@ export async function runNode(deps: NodeDeps, args: NodeArgs & { inDir?: string 
     // 产物解析根：输出目录（文档落这里）+ 工作目录（REVIEW 读代码）+ 输入目录
     artifactRoots: [outDir, resolve(args.cwd), ...(args.inDir ? [resolve(args.inDir)] : [])],
   };
-  const result: StepResult = await deps.runner.run(spec, () => {});
+  const result: StepResult = await deps.runner.run(spec, onEvent ?? (() => {})); // onEvent：ACP 节点模式流式（CLI 静默）
   const defect = args.strict ? strictDefect(args.state, outDir) : undefined;
   return {
     ok: result.ok,
