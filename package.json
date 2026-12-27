@@ -36,12 +36,13 @@
     "smoke:acp": "npm run build && node scripts/smoke-acp.mjs",
     "test:router:live": "GENPI_LIVE=1 vitest run test/router.live.test.ts",
     "check:resources": "node scripts/check-resources.mjs",
+    "bump-pi": "node scripts/bump-pi.mjs",
     "prepare": "npm run build",
     "prepublishOnly": "npm run check:resources && npm test && npm run build && node scripts/smoke-e2e.mjs --if-creds && npm run smoke:acp && GENPI_LIVE=1 vitest run test/router.live.test.ts"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.1",
-    "@earendil-works/pi-coding-agent": "^1.10.0",
+    "@earendil-works/pi-coding-agent": "1.10.0",
     "@earendil-works/pi-tui": "1.10.0",
     "typebox": "1.3.27"
   },
