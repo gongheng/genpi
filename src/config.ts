@@ -24,6 +24,12 @@ export interface ResolvedConfig {
   /** 门禁策略（契约 32）：按门禁调严松——严格度本身是代码可配置策略，「机器强制」不变（自动批准同样由引擎代码执行，模型无权放行）。
    *  缺省全部 always（现状不变）。mr=never 为高风险配置：GATE_MR 自动批准=推送+建 PR+自动合并，零人工门。 */
   gates?: GatesConfig;
+  /** 步骤会话工具集（契约 48）：full=全集（缺省，现状不变）；lean=文档态（CLARIFY/DESIGN/CRITIC/RESEARCH/PRD/PLAN）
+   *  只挂 read/grep/find/ls/write/edit——砍掉系统提示里 bash 等大块工具文档（router 实测同款裁剪 12.5k→447 input 的思路） */
+  stepTools?: "full" | "lean";
+  /** IMPLEMENT 逐任务会话形态（契约 47）：per-task=每任务全新会话（缺省，上下文隔离）；shared=同 run 任务共享
+   *  一个会话（不重新冷启动/重读代码——token 大杠杆；代价：任务间上下文互染可能）。T1/T2 与其他态不受影响 */
+  taskSession?: "per-task" | "shared";
   /** 澄清模式（契约 46）：grill=拷问式（一轮一问+选项+决策树深挖，缺省）；batch=一次性列齐 ≤5 问（旧行为） */
   clarifyMode?: "grill" | "batch";
   /** 跨 run 记忆注入量（契约 40）：滚动背景注入条数（conversation.md 尾部），缺省 5 */
@@ -194,6 +200,18 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
     branchPrefix: merged.branchPrefix ?? defaults.branchPrefix,
     worktreeDir: merged.worktreeDir ?? defaults.worktreeDir,
     budget: typeof merged.budget === "number" ? merged.budget : defaults.budget,
+    ...(() => {
+      if (merged.stepTools === undefined) return {};
+      if (merged.stepTools === "full" || merged.stepTools === "lean") return { stepTools: merged.stepTools };
+      warnings.push(`stepTools 值无效（${String(merged.stepTools)}）：可用 full / lean，已用默认 full`);
+      return { stepTools: "full" };
+    })(),
+    ...(() => {
+      if (merged.taskSession === undefined) return {};
+      if (merged.taskSession === "per-task" || merged.taskSession === "shared") return { taskSession: merged.taskSession };
+      warnings.push(`taskSession 值无效（${String(merged.taskSession)}）：可用 per-task / shared，已用默认 per-task`);
+      return { taskSession: "per-task" };
+    })(),
     ...(() => {
       if (merged.clarifyMode === undefined) return {};
       if (merged.clarifyMode === "grill" || merged.clarifyMode === "batch") return { clarifyMode: merged.clarifyMode };

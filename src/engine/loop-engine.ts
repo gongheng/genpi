@@ -700,8 +700,10 @@ export class LoopEngine {
     let last: StepResult = { ok: true, summary: "", artifacts: ["tasks.md"], evidence: [] };
     let usage: { input: number; output: number } | undefined; // T38/D6：逐任务用量聚合
     const taskCwd = def.needsWorktree && worktree ? worktree : this.deps.projectRoot;
+    // 契约 47：taskSession=shared 时逐任务共享一个会话（不重新冷启动/重读代码）；缺省 per-task 每任务全新会话
+    const sessionKey = this.deps.config.taskSession === "shared" ? `shared:${runId}` : undefined;
     for (const t of tasks) {
-      last = await this.#runStep(runDir, runId, def, state, request, worktree, `# 本任务\n${t.text}\n完成后把 tasks.md 中该任务行勾选为 [x]`, tier);
+      last = await this.#runStep(runDir, runId, def, state, request, worktree, `# 本任务\n${t.text}\n完成后把 tasks.md 中该任务行勾选为 [x]`, tier, undefined, sessionKey);
       if (usage && last.usage) usage = { input: usage.input + last.usage.input, output: usage.output + last.usage.output };
       else if (last.usage) usage = { ...last.usage };
       if (!last.ok) return usage ? { ...last, usage } : last; // 失败即返回（budget 扣减/STOP 由 drive 处理）
@@ -840,8 +842,8 @@ export class LoopEngine {
     return { ok: false, summary: `${TASKS_FORMAT_DEFECT}（重写后仍无 \`- [ ]\` 行）`, artifacts: [], evidence: fix.evidence };
   }
 
-  /** 工作态执行：含内联问答（Q&A 重试不扣 budget）。 */
-  async #runStep(runDir: string, runId: RunId, def: PathDef, state: StateId, request: string, worktree?: string, taskDirective?: string, tier?: Tier, verifyCommands?: string[]): Promise<StepResult> {
+  /** 工作态执行：含内联问答（Q&A 重试不扣 budget）。sessionKey：契约 47 会话复用键（IMPLEMENT shared 模式逐任务传递）。 */
+  async #runStep(runDir: string, runId: RunId, def: PathDef, state: StateId, request: string, worktree?: string, taskDirective?: string, tier?: Tier, verifyCommands?: string[], sessionKey?: string): Promise<StepResult> {
     let rounds = 0;
     const myToken = this.driving; // 入口捕获本代际：ask() 挂起期间若被同 run 的 resume 取代，返回后据此退出（自审七遍）
     const superseded = (): boolean => this.driving !== myToken; // 被新代际取代（含新 drive 已结束的情形）
@@ -865,6 +867,7 @@ export class LoopEngine {
         // 项目根（E2E v4：模型常自报 .genpi/runs/... 项目根相对路径，缺此根会误判产物不存在）
         artifactRoots: [runDir, def.needsWorktree && worktree ? worktree : this.deps.projectRoot, this.deps.projectRoot],
         ...(verifyCommands?.length ? { verifyCommands } : {}),
+        ...(sessionKey ? { sessionKey } : {}),
       };
       const result = await this.deps.runner.run(spec, (e: StepEvent) => {
         if (e.type === "question") questions.push(e.text);

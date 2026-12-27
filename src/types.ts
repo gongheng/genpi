@@ -50,6 +50,9 @@ export interface StepSpec {
   artifactRoots?: string[];
   /** 固定验收命令（T38/A1②，仅 VERIFY）：来自 tasks.md 验收行，模型无权自选/省略/复合；每条必须真实执行且 exit 0 */
   verifyCommands?: string[];
+  /** 会话复用键（契约 47）：同键的步骤共享一个模型会话（IMPLEMENT 逐任务不重新冷启动/重读代码）；
+   *  缺省每步全新会话（现状）。runner 侧 LRU 封顶淘汰（防长驻进程内存膨胀）。 */
+  sessionKey?: string;
 }
 
 export interface StepResult {

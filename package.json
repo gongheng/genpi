@@ -1,6 +1,6 @@
 {
   "name": "genpi",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "type": "module",
   "license": "MIT",
   "description": "机器强制的开发循环 TUI，基于 pi",

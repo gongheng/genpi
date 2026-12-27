@@ -187,7 +187,7 @@ export async function runNodeCli(argv: string[], deps?: { config: ResolvedConfig
   const { applyDataRoot, resolveConfig } = await import("../config");
   const { createPiStepRunner } = await import("../agent/step-runner");
   const config = deps?.config ?? resolveConfig(process.cwd(), applyDataRoot(process.env.HOME ?? process.env.USERPROFILE ?? "."));
-  const runner = deps?.runner ?? createPiStepRunner({ models: config.models, thinkingLevels: config.thinking, persistStepSessions: config.persistStepSessions });
+  const runner = deps?.runner ?? createPiStepRunner({ models: config.models, thinkingLevels: config.thinking, stepTools: config.stepTools, persistStepSessions: config.persistStepSessions });
   const resources = deps?.resources ?? (await import("../resources")).createResourceProvider();
   console.error(`▸ ${parsed.args.state} 运行中（${resolve(parsed.args.cwd)}）…`); // 反沉默：起跑即有反馈（stderr，不污染 stdout 管道）
   const r = await runNode({ runner, resources }, { ...parsed.args, ...(paths.inDir ? { inDir: paths.inDir } : {}) }, (e) => {

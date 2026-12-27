@@ -148,6 +148,11 @@ Zed `settings.json`（command 用 `which genpi` 的绝对路径）：
 - **仓库结构图（44）**：每步指令注入 `git ls-files` 摘要（≤60 文件全列，大仓两级目录聚合，1200 字符封顶、5 分钟缓存）——改文件前先定位，勿凭空猜路径；
 - **项目宪法（45）**：facts.md 模板结构化（技术栈与命令/代码约定/禁区）——一次填好全项目生效；facts 缺失时首次 run 温和提示。
 
+## 成本杠杆（契约 47/48，opt-in）
+
+- **逐任务会话共享（47）**：`{ "taskSession": "shared" }`——IMPLEMENT 的多个任务共享一个模型会话（不重新冷启动、不重读代码）；代价是任务间上下文互染可能，缺省 per-task 隔离；
+- **lean 文档态工具集（48）**：`{ "stepTools": "lean" }`——CLARIFY/DESIGN/CRITIC/RESEARCH/PRD/PLAN 只挂 read/grep/find/ls/write/edit，砍掉系统提示里 bash 等大块工具文档（router 同款裁剪实测 12.5k→447 input 的思路）；缺省 full 全集。
+
 ## 贴报错直达修复（契约 39）与记忆注入（契约 40）
 
 - **贴报错**：直接把堆栈粘进 genpi——堆栈特征（JS `at …` 帧行 / Python `File "…"` + 错误词/位置标记）自动判为 bugfix 直达修复，REPRODUCE 步骤提示「原始报错即复现目标」，不再重新构造复现；

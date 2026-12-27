@@ -11,7 +11,7 @@ import { isResumable } from "../engine/ledger";
 import { GenpiActiveRunError } from "../engine/loop-engine";
 import { isQuestionShaped, parsePrefix, routeRequest } from "../router";
 import { artifactPreview, escapeAction, routeUserInput, splitRoutingBuffer, type InputPhase } from "../tui/app";
-import { fmtRoute, formatHistoryLines, gateHint } from "../tui/screens";
+import { fmtRoute, formatHistoryLines, gateHint, GATE_PREVIEW_RE, GENPI_STOP_RE } from "../tui/screens";
 import type { EngineEvent, PathId } from "../types";
 import { createYamlFilter, mapEngineEvent, mapPiEvent, type MapContext } from "./mapper";
 
@@ -136,12 +136,12 @@ export class Conversation {
       await this.showGenpiLog(Number(log[1] ?? 15));
       return { stopReason: "end_turn" };
     }
-    if (/^\/genpi-stop$/i.test(trimmed)) {
+    if (GENPI_STOP_RE.test(trimmed)) {
       await this.stopActiveRun(); // 运行中搁置的 run_stopped 负责结束那条打开的回合；本条直接结束
       return { stopReason: "end_turn" };
     }
     // 门禁期预览命令（与 TUI 同序，先于 routeUserInput：gate 相位的 p 不被当门禁命令）：按需拉取审批对象，不默认刷屏
-    if (this.#phase === "gate" && /^(p|预览|preview)$/i.test(trimmed)) {
+    if (this.#phase === "gate" && GATE_PREVIEW_RE.test(trimmed)) {
       this.say(this.gatePreview());
       return { stopReason: "end_turn" };
     }

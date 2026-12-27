@@ -18,7 +18,10 @@ import { fmtUsage } from "../engine/loop-engine";
 import { RunQueue, type QueuedRequest, type QueuedRoute } from "../engine/queue";
 import { UPGRADE_TOOL_NAME, chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
 import {
-  criticHint, applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome } from "./screens";
+  GATE_PREVIEW_RE,
+  GENPI_STOP_RE,
+  criticHint, applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome 
+} from "./screens";;
 
 export const VERSION = pkg.version; // 单源：package.json（消 dual-maintenance 漂移）
 
@@ -873,13 +876,13 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         return { action: "handled" };
       }
       // 门禁期预览命令：p 拉取审批对象内容（按需，不默认刷屏）
-      if (phase === "gate" && /^(p|预览|preview)$/i.test(text)) {
+      if (phase === "gate" && GATE_PREVIEW_RE.test(text)) {
         echoUser();
         say(gatePreviewText());
         return { action: "handled" };
       }
       // Q&A 期 /genpi-stop 不能被抢答吞掉（自洽修复）：显式走废弃流程；答案出口只留给真回答
-      if (phase === "awaiting-answer" && /^\/genpi-stop$/i.test(text)) {
+      if (phase === "awaiting-answer" && GENPI_STOP_RE.test(text)) {
         echoUser();
         void stopActiveRun();
         return { action: "handled" };

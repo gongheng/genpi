@@ -171,3 +171,23 @@ describe("parseStatsArgs（CLI 参数）", () => {
     expect(parseStatsArgs(["--active"]).ok).toBe(false);
   });
 });
+
+describe("GATE_REQ 排序与 CRITIC 维度（契约 41/35）", () => {
+  it("GATE_REQ 排在门禁统计首位；critic 维度聚合评审 run 数与阻断次数", () => {
+    const r1 = run("r1", "feature", "done", "2026-12-13T10:00:00.000Z");
+    const hist1 = [
+      h("t1", "critic_done", "CRITIC"),
+      h("t2", "critic_blocked", "CRITIC"),
+      h("t3", "gate_opened", "GATE_REQ"),
+      h("t4", "gate_approve", "GATE_REQ"),
+      h("t5", "gate_opened", "GATE_DESIGN"),
+      h("t6", "gate_approve", "GATE_DESIGN"),
+    ];
+    const report = computeStats([r1], { r1: hist1 });
+    expect(report.critic).toEqual({ runs: 1, blocks: 1 });
+    expect(Object.keys(report.gates)[0]).toBe("GATE_REQ"); // 契约 41：需求确认门排首位
+    const text = formatStats(report);
+    expect(text).toContain("CRITIC 评审 1 个 run · 阻断打回 1 次");
+    expect(text.indexOf("GATE_REQ")).toBeLessThan(text.indexOf("GATE_DESIGN"));
+  });
+});

@@ -495,3 +495,42 @@ describe("按角色推理档位（契约 16 扩展·思考过程旋钮）", () =
     expect(seen).toEqual(["low", "high", undefined]);
   });
 });
+
+describe("会话复用（契约 47）", () => {
+  it("同 sessionKey 复用会话（工厂只调一次）；不同键/无键各建", async () => {
+    let factoryCalls = 0;
+    const s = fakeSession("ok");
+    setSessionFactoryForTest(async () => {
+      factoryCalls++;
+      return s;
+    });
+    const runner = createPiStepRunner({});
+    const spec = (key?: string): StepSpec => ({ state: "IMPLEMENT", instruction: "t", methodology: [], preamble: "", workingDir: "/tmp", ...(key ? { sessionKey: key } : {}) });
+    await runner.run(spec("run-1"), () => {});
+    await runner.run(spec("run-1"), () => {});
+    await runner.run(spec("run-2"), () => {});
+    await runner.run(spec(), () => {});
+    setSessionFactoryForTest(null);
+    expect(factoryCalls).toBe(3); // run-1 复用 + run-2 新建 + 无键新建
+  });
+});
+
+describe("lean 文档态工具集（契约 48）", () => {
+  it("stepTools=lean：文档态工厂收六件套；实现态/缺省不传（现状不变）", async () => {
+    const seen: (string[] | undefined)[] = [];
+    const s = fakeSession("ok");
+    setSessionFactoryForTest(async (o) => {
+      seen.push(o.tools);
+      return s;
+    });
+    const runner = createPiStepRunner({ stepTools: "lean" });
+    const mk = (state: string): StepSpec => ({ state: state as never, instruction: "t", methodology: [], preamble: "", workingDir: "/tmp" });
+    await runner.run(mk("PLAN"), () => {});
+    await runner.run(mk("IMPLEMENT"), () => {});
+    await runner.run(mk("VERIFY"), () => {});
+    setSessionFactoryForTest(null);
+    expect(seen[0]).toEqual(["read", "grep", "find", "ls", "write", "edit"]); // lean 文档态
+    expect(seen[1]).toBeUndefined(); // IMPLEMENT 全集
+    expect(seen[2]).toBeUndefined(); // VERIFY 全集
+  });
+});

@@ -19,11 +19,15 @@ export interface SessionLike {
 }
 
 export type SessionFactory = (
-  opts: { cwd: string; model?: string; extensions?: InlineExtension[]; additionalExtensionPaths?: string[]; thinkingLevel?: ThinkingLevel },
+  opts: { cwd: string; model?: string; extensions?: InlineExtension[]; additionalExtensionPaths?: string[]; thinkingLevel?: ThinkingLevel; tools?: string[] },
 ) => Promise<SessionLike>;
 
 /** pi 扩展（内联工厂形态，签名与 pi ExtensionAPI 一致）。 */
 export type InlineExtension = (pi: ExtensionAPI) => void;
+
+/** 契约 48：lean 文档态工具集（只产出 markdown + 读仓库；无需 bash）——CLARIFY/DESIGN/CRITIC/RESEARCH/PRD/PLAN */
+const LEAN_TOOLS = ["read", "grep", "find", "ls", "write", "edit"];
+const LEAN_STATES = new Set<string>(["CLARIFY", "DESIGN", "CRITIC", "RESEARCH", "PRD", "PLAN"]);
 
 let testFactory: SessionFactory | null = null;
 
@@ -143,6 +147,8 @@ export interface PiStepRunnerOptions {
   models?: Partial<Record<StepRole, string>>;
   /** 按角色推理档位（契约 16 扩展·思考过程旋钮）：缺省跟随 settings 全局档位（现状不变）；SDK 按模型能力 clamp */
   thinkingLevels?: Partial<Record<StepRole, ThinkingLevel>>;
+  /** 步骤会话工具集（契约 48）：lean=文档态只挂 read/grep/find/ls/write/edit（砍工具文档大头）；缺省 full 全集 */
+  stepTools?: "full" | "lean";
   /** 会话当前模型解析器（如跟随交互会话 /model 切换）；优先于 model，低于角色配置 */
   defaultModel?: () => string | undefined;
   onSessionId?: (id: string) => void;
@@ -158,6 +164,8 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
   const ownFactory = buildSessionFactory({ persistStepSessions: opts.persistStepSessions }); // 每 runner 独立：services 缓存随 runner 生命周期，不跨 runner 共享（自审修正）
   let active: SessionLike | null = null;
   let aborting = false;
+  // 契约 47：sessionKey → 共享会话缓存（LRU 封顶 4，防长驻进程内存膨胀；淘汰即 dispose）
+  const sessionCache = new Map<string, SessionLike>();
   return {
     abort() {
       if (!active) return;
@@ -167,13 +175,25 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
     async run(spec: StepSpec, onEvent: (e: StepEvent) => void): Promise<StepResult> {
       aborting = false;
       const factory = testFactory ?? ownFactory;
-      const session = await factory({
-        cwd: spec.workingDir,
-        model: (spec.role && opts.models?.[spec.role]) || opts.defaultModel?.() || opts.model,
-        extensions: opts.extensions,
-        additionalExtensionPaths: opts.additionalExtensionPaths,
-        thinkingLevel: (spec.role && opts.thinkingLevels?.[spec.role]) || undefined,
-      });
+      let session: SessionLike | undefined = spec.sessionKey ? sessionCache.get(spec.sessionKey) : undefined;
+      if (!session) {
+        session = await factory({
+          cwd: spec.workingDir,
+          model: (spec.role && opts.models?.[spec.role]) || opts.defaultModel?.() || opts.model,
+          extensions: opts.extensions,
+          additionalExtensionPaths: opts.additionalExtensionPaths,
+          thinkingLevel: (spec.role && opts.thinkingLevels?.[spec.role]) || undefined,
+          tools: opts.stepTools === "lean" && LEAN_STATES.has(spec.state) ? LEAN_TOOLS : undefined,
+        });
+        if (spec.sessionKey) {
+          sessionCache.set(spec.sessionKey, session);
+          if (sessionCache.size > 4) {
+            const oldest = sessionCache.keys().next().value as string;
+            sessionCache.get(oldest)?.dispose?.();
+            sessionCache.delete(oldest);
+          }
+        }
+      }
       active = session;
       // 真实 bash 执行记录（机器证据源，契约 4）+ token 用量聚合（T38/D6：message_end.assistant.usage）
       const toolCalls = new Map<string, { command?: string; exitCode?: number; outputTail?: string }>();

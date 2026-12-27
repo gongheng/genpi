@@ -1891,3 +1891,39 @@ describe("拷问式澄清（契约 46）", () => {
     expect(clarifyG.instruction).toContain("❓"); // grill 语义仍在状态任务里
   });
 });
+
+describe("逐任务会话共享（契约 47）", () => {
+  it("㊿o taskSession=shared：任务步携 sessionKey=shared:<runId>；per-task 缺省无", async () => {
+    const w = makeWorld((spec) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "PLAN") {
+        writeFileSync(join(runDir, "tasks.md"), "# 任务\n- [ ] T1\n- [ ] T2\n");
+        return { result: ok(["tasks.md"]) };
+      }
+      return { result: ok() };
+    }, "加定时发布", { config: { taskSession: "shared" } });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    await engine.decide(runId, { kind: "approve" }); // GATE_REQ
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    const impl = w.runner.calls.filter((c) => c.state === "IMPLEMENT");
+    expect(impl.length).toBeGreaterThanOrEqual(2);
+    expect(impl[0].sessionKey).toBe(`shared:${runId}`);
+    expect(impl[1].sessionKey).toBe(`shared:${runId}`);
+    expect(w.runner.calls.find((c) => c.state === "DESIGN")?.sessionKey).toBeUndefined(); // 其他态不共享
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
+    // 缺省 per-task：无 sessionKey
+    const w2 = makeWorld((spec) => {
+      const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+      if (spec.state === "PLAN") {
+        writeFileSync(join(runDir, "tasks.md"), "# 任务\n- [ ] T1\n");
+        return { result: ok(["tasks.md"]) };
+      }
+      return { result: ok() };
+    }, "加定时发布");
+    const rid2 = await new LoopEngine(w2.deps).start("feature", w2.request);
+    await new LoopEngine(w2.deps).decide(rid2, { kind: "approve" });
+    await new LoopEngine(w2.deps).decide(rid2, { kind: "approve" });
+    expect(w2.runner.calls.filter((c) => c.state === "IMPLEMENT").every((c) => c.sessionKey === undefined)).toBe(true);
+  });
+});

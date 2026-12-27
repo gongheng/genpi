@@ -53,6 +53,13 @@ export function fmtRoute(
   return `${DIM("路线")} ${BOLD(path)}${extra?.title ? DIM(`「${extra.title}」`) : ""} ${DIM(`（${bits.join(" · ").trim()}）`)}`;
 }
 
+// ---------- 跨前端共享输入命令正则（TUI 与 ACP conversation 同源，防漂移——契约 49 去重） ----------
+
+/** 门禁预览命令（精确匹配）：p 拉取审批对象内容 */
+export const GATE_PREVIEW_RE = /^(p|预览|preview)$/i;
+/** 废弃命令：/genpi-stop（Q&A 期也不能被抢答吞掉） */
+export const GENPI_STOP_RE = /^\/genpi-stop$/i;
+
 /** CRITIC 首次进入提示（一行，防「不知其所」）：与 gateHint 同款轻教学。 */
 export function criticHint(): string {
   return DIM("ℹ CRITIC 设计评审：reviewer 角色对照需求核 design.md——有阻断项自动打回重写，无阻断项按门禁策略放行，此步不等待人工");

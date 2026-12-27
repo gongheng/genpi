@@ -21,6 +21,8 @@ export interface StatsReport {
   gates: Record<string, GateStats>;
   /** 预算面：step_fail 总次数 / budget 耗尽停 run 数（契约 6 封顶真实生效的证据） */
   budget: { failSteps: number; budgetStops: number };
+  /** 评审面（契约 41/35）：CRITIC 评审过的 run 数 / 阻断打回次数——「评审拦截了什么」的量化 */
+  critic: { runs: number; blocks: number };
   /** 时长面（仅 done run）：createdTs → 末条 history ts */
   durationMs: { doneRuns: number; avgMs: number | null };
   /** token 用量（step_ok 落账的 in/out 字串聚合） */
@@ -38,7 +40,7 @@ export function parseUsage(u: string | undefined): { input: number; output: numb
   };
 }
 
-const GATE_ORDER = ["GATE_DESIGN", "GATE_MR", "GATE_PRD"];
+const GATE_ORDER = ["GATE_REQ", "GATE_DESIGN", "GATE_MR", "GATE_PRD"]; // 契约 41：需求确认门入列
 
 /** 台账聚合（纯函数）：histories 按 runId 索引，缺失（历史被清/损坏）按空处理——统计永不因个别 run 损坏而失败。 */
 export function computeStats(runs: RunRecord[], histories: Record<string, PhaseHistoryEntry[]>): StatsReport {
@@ -49,6 +51,8 @@ export function computeStats(runs: RunRecord[], histories: Record<string, PhaseH
   let verifyRuns = 0;
   let firstPass = 0;
   let debugLoops = 0;
+  let criticRuns = 0;
+  let criticBlocks = 0;
   let failSteps = 0;
   let budgetStops = 0;
   const doneDurations: number[] = [];
@@ -70,6 +74,10 @@ export function computeStats(runs: RunRecord[], histories: Record<string, PhaseH
       if (verifyOk && verifyFails === 0) firstPass += 1;
     }
     debugLoops += h.filter((e) => e.event === "verify_fail_debug").length;
+
+    // 评审面（契约 41/35）：CRITIC 设计评审的覆盖与拦截量化
+    if (h.some((e) => e.event === "critic_done")) criticRuns += 1;
+    criticBlocks += h.filter((e) => e.event === "critic_blocked").length;
 
     // 门禁面（契约 3/31/32）
     for (const e of h) {
@@ -118,6 +126,7 @@ export function computeStats(runs: RunRecord[], histories: Record<string, PhaseH
     },
     gates: orderedGates,
     budget: { failSteps, budgetStops },
+    critic: { runs: criticRuns, blocks: criticBlocks },
     durationMs: { doneRuns: doneDurations.length, avgMs },
     tokens: { input: tokensIn, output: tokensOut },
   };
@@ -155,6 +164,7 @@ export function formatStats(r: StatsReport): string {
   });
   if (gateLines.length > 0) lines.push(`门禁：\n  ${gateLines.join("\n  ")}`);
   lines.push(`预算：失败步 ${r.budget.failSteps} 次 · budget 耗尽停 run ${r.budget.budgetStops} 个`);
+  if (r.critic.runs > 0) lines.push(`评审：CRITIC 评审 ${r.critic.runs} 个 run · 阻断打回 ${r.critic.blocks} 次`);
   if (r.durationMs.avgMs !== null) lines.push(`时长（done ${r.durationMs.doneRuns} 个，墙钟含跨会话空闲）：平均 ${fmtDuration(r.durationMs.avgMs)}`);
   if (r.tokens.input > 0 || r.tokens.output > 0) lines.push(`用量：in ${fmtTok(r.tokens.input)}/out ${fmtTok(r.tokens.output)} tok`);
   return lines.join("\n");
