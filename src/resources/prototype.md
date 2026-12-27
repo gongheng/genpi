@@ -29,12 +29,22 @@
 - 每页顶部放极简导航（链接到其他页），让评审人能在页面间走完核心流程
 - 产出后自报 artifacts：全部页面文件（相对运行目录路径），漏报 = 产物校验失败
 
-## 浏览器自检（渲染证据，优雅降级）
+## 浏览器自检（playwright-cli，渲染证据，优雅降级）
 
 > 死链/入口页由引擎机器校验（不走浏览器）；下面是渲染层自检——写完不知道渲染出来什么样 = 盲交。
 
-1. 检测工具：`playwright-cli --version` 或 `npx -y playwright --version`；任一可用且浏览器已装即可自检；两者都不可用则在结果块 summary 里提示「跑 `npm i -g @playwright/cli@latest && playwright-cli install chromium` 启用视觉自检」，跳过本节不阻塞
-2. 截图：每个页面 × 两档视口（375/1440），存 `prototype/screenshots/<页名>-<宽度>.png`——用 `playwright-cli screenshot` 或 `npx -y playwright screenshot --viewport-size=375,812 --wait-for-timeout=1500 "file://<绝对路径>" <输出>`
-3. 读图自查（多模态）：布局是否破版、Tailwind CDN 是否加载成功（截图全是无样式裸 HTML = CDN 未达，改用本地内联关键样式）、对比度目测是否达标
-4. console 错误：用 playwright 库写个十行脚本收集每页 console error，零错误才算过（模板：`import { chromium } from 'playwright'` + `page.on('console')` + `page.goto('file://…')`）
-5. 发现问题当场修 HTML 再截，全部通过才进结果块（截图文件列入 artifacts）
+1. **检测**：`playwright-cli --version`。不可用则在结果块 summary 提示「跑 `npm i -g @playwright/cli@latest` 启用视觉自检」，跳过本节不阻塞（不代装软件）
+2. **会话配置（file: 协议门槛，实测必踩）**：`file:` 协议默认被 playwright-cli 屏蔽——先在运行目录写 `.pw-config.json`：`{"allowUnrestrictedFileAccess": true, "outputDir": "<运行目录>/prototype/screenshots"}`；`open` 时带 `--config=<该文件>`。**注意：`--config` 只在 open（建会话）时生效——会话是 daemon，后续命令一律不带**
+3. **每页两档截图**（命令序列实测可用）：
+   ```bash
+   playwright-cli --config=<运行目录>/.pw-config.json open "file://<页面绝对路径>"
+   playwright-cli resize 375 812
+   playwright-cli screenshot --filename=<运行目录>/prototype/screenshots/<页名>-375.png
+   playwright-cli resize 1440 900
+   playwright-cli screenshot --filename=<运行目录>/prototype/screenshots/<页名>-1440.png
+   playwright-cli console error   # 期望 "Errors: 0"——Tailwind CDN 未达/JS 报错会在这里现形
+   playwright-cli close           # 每页关闭会话，下页重新 open（页面切换 = 新 open）
+   ```
+4. **省回合（真机实测教训）**：把每页的自检命令（open→resize→screenshot×2→console→close）写成**一段 bash 脚本一次执行**、输出汇总——逐条交互每条命令都是一个模型回合，两个页面就能烧掉数分钟
+5. **读图自查（多模态）**：read 截图文件——布局破版？Tailwind CDN 未加载（截图全是无样式裸 HTML → 改内联关键样式）？对比度目测达标？
+6. **发现问题当场修 HTML 再截**，全部通过才进结果块；截图文件列入 artifacts（相对运行目录路径）
