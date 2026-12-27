@@ -755,6 +755,24 @@ describe("IMPLEMENT 逐任务循环", () => {
     await expect(new LoopEngine(w2.deps).resume(loser!.id)).rejects.toBeInstanceOf(GenpiActiveRunError);
   });
 
+  it("㉜b owner token：同一 run 被另一进程实例 resume → 拒绝且不改写 run 状态（不误置 stopped）；原持有者仍可续跑", async () => {
+    const w = makeWorld(() => ({ result: ok() }));
+    const runId = await new LoopEngine(w.deps).start("feature", "门禁中的同一个 run");
+    const runFile = join(w.projectRoot, ".genpi", "runs", runId, "run.json");
+    expect(JSON.parse(readFileSync(runFile, "utf8")).status).toBe("gate");
+
+    // 另一实例（模拟另一个进程，独立 owner token）驱动同一个 run：必须被拒
+    const otherInstance = new LoopEngine({ ...w.deps, ledger: createFsLedger() });
+    await expect(otherInstance.resume(runId)).rejects.toBeInstanceOf(GenpiActiveRunError);
+    // 关键：败者不得把胜者的 run 置 stopped（旧实现 held===runId 会被当成自持幂等放行）
+    expect(JSON.parse(readFileSync(runFile, "utf8")).status).toBe("gate");
+
+    // 原持有者（同一 ledger 实例）仍可正常续跑
+    w.events.length = 0;
+    await new LoopEngine(w.deps).resume(runId);
+    expect(w.events.at(-1)?.type).toBe("gate_opened");
+  });
+
   it("㉝ 自审二轮：resume 终态 run 不再白建 worktree——终态检查前置（done 且 worktree 已清 → 直接抛不可恢复，ensure 零调用）", async () => {
     const w = makeWorld(() => ({ result: ok() }));
     let ensureCount = 0;

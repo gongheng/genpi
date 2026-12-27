@@ -113,7 +113,9 @@ export class LoopEngine {
     this.deps.emit(e);
   }
 
-  /** 原子占位（契约 15）：竞态败者把本 run 置 stopped 留 resume 出路，不留 active 孤儿卡死后续 start。 */
+  /** 原子占位（契约 15）：竞态败者把本 run 置 stopped 留 resume 出路，不留 active 孤儿卡死后续 start。
+   *  owner token 之后，另一个实例驱动「同一个 run」也会被拒——此时绝不能把该 run 置 stopped
+   *  （那会改掉胜者正在推进的台账），只抛错让调用方提示已有活跃 run。 */
   async #acquireOrStop(runId: RunId, runDir: string): Promise<void> {
     const held = await this.deps.ledger.tryAcquireActive(this.deps.projectRoot, runId);
     if (held && held !== runId) {
@@ -123,6 +125,7 @@ export class LoopEngine {
       await this.deps.ledger.appendHistory(runDir, { ts: now(), from: rec.currentState, to: rec.currentState, event: "single_active_lost", note: `单活跃竞态：${held} 已占位，本 run 转 stopped 可 --resume` });
       throw new GenpiActiveRunError(held);
     }
+    if (held) throw new GenpiActiveRunError(held); // 同一 run 已被另一持有者驱动：不写台账，直接拒绝
   }
 
   async start(
@@ -205,7 +208,8 @@ export class LoopEngine {
     }
     const def = PATHS[rec.path];
     if (rec.status === "done" || rec.status === "rejected") throw new Error(`run ${runId} 状态 ${rec.status} 不可恢复`);
-    // 契约 15：resume 同样占位——另一 run 活跃时拒绝；自持占位幂等（崩溃后锁仍在，指向本 run）
+    // 契约 15：resume 同样占位——另一 run 活跃时拒绝；本实例自持幂等；另一实例驱动同一 run 也拒绝；
+    // 崩溃残留（持有者 pid 不可达）由 ledger 的原子接管恢复
     await this.#acquireOrStop(runId, runDir);
     // 契约 5（P0 补全）：终态检查/占位之后才补 worktree——要驱动了才动 git，
     // 否则 resume 一个已终态且 worktree 已被 clean 的 run 会先白建 worktree+分支再抛「不可恢复」；

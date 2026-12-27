@@ -25,7 +25,7 @@
 
 读懂下面五个概念，就读懂了 genpi 的一半：
 
-1. **run**：一次需求交付的完整循环。唯一实体，台账落盘于 `<项目根>/.genpi/runs/<runId>/`（runId 形如 `20261031-1632-feature-add-login`）。同一项目同时**最多一个活跃 run**（契约 15，`active.lock` wx 原子占位：两实例并发 start/resume 不再双双通过）。
+1. **run**：一次需求交付的完整循环。唯一实体，台账落盘于 `<项目根>/.genpi/runs/<runId>/`（runId 形如 `20261031-1632-feature-add-login`）。同一项目同时**最多一个活跃 run**（契约 15，`active.lock` wx 原子占位 + 实例 owner token：同一 run 被另一进程实例 resume 也被拒；崩溃残留按 pid 不可达判定，经 claim 仲裁原子接管）。
 2. **路径（path）× 状态机**：需求路由到五条路径之一（另设 chat 闲聊放行出口），每条路径是一张**纯数据转移表**（`src/engine/paths.ts`）：
 
    ```text
@@ -201,7 +201,7 @@ while (rec.status === "active") {
 ├── config.json                # 可选项目级配置（mrTarget/branchPrefix/worktreeDir/worktreeSetup/budget/models+router）
 ├── conversation.md            # 会话滚动摘要（契约 24/E：每终态一行，新 run 注入最近 5 条背景）
 └── runs/
-    ├── active.lock            # 单活跃占位（wx 原子创建：start/resume 获取，终态释放，崩溃残留/终态自动接管）
+    ├── active.lock            # 单活跃占位（{runId, owner, pid}：wx 原子创建；本实例自持幂等；终态释放；崩溃残留/终态经 claim 仲裁原子接管）
     └── <runId>/
         ├── run.json           # { id, path, title?, tier?, request, status, currentState, budget, sessionIds, worktree?, baseSha?, needsSetup?, parentRunId? }
         ├── design.md / tasks.md / conclusion.md / prd.md / mr-body.md   # 各状态产物（GATE 审批对象；mr-body 为 MR 描述）
@@ -290,7 +290,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 12 | 决策与转移入 phase-history | appendHistory（每次转移） |
 | 13 | steering 回合内直注优先（工具轮间生效），边界队列兜底；不跳状态不扣预算 | steer()/runner.trySteer/#instruction |
 | 14 | MR 失败不判 run 失败，降级 push+URL | pushAndMr |
-| 15 | 单项目单活跃 run（active.lock wx 原子占位：start/resume 获取、终态释放、崩溃残留接管、败者转 stopped）；打开仅提示不自动复活（v1.7） | ledger tryAcquireActive/#emit 释放/session_start |
+| 15 | 单项目单活跃 run（active.lock wx 原子占位 + owner token/pid：start/resume 获取、本实例自持幂等、同一 run 的另一持有者也被拒且不误置 stopped、终态释放、崩溃残留经 claim 仲裁原子接管、败者转 stopped）；打开仅提示不自动复活（v1.7） | ledger tryAcquireActive/#emit 释放/session_start |
 | 16 | 角色模型 implementer/reviewer/**router**；worktreeSetup 依赖引导；`genpi clean` 清理（v1.10 扩展） | #roleFor+resolveCliModel / config / cli |
 | 17 | 扩展初始零，显式安装 | ext-manager 剥离+install |
 | 18 | TUI 复用 pi InteractiveMode，门禁聊天命令化非模态 | app.ts 编排扩展 |

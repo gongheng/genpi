@@ -1,5 +1,6 @@
 // 台账：<项目根>/.genpi/runs/<runId>/（run.json + phase-history.jsonl）——契约 2/12
 import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { CommandEvidence, PathId, RunId, RunRecord } from "../types";
 
@@ -29,6 +30,47 @@ export interface RoutingLogEntry {
   conflictWith?: string;
 }
 
+/** 单活跃锁内容。owner/pid 为 2026-12-27 审查新增：旧版锁没有这两个字段。 */
+interface ActiveLockRecord {
+  runId: RunId;
+  owner?: string;
+  pid?: number;
+  ts?: string;
+}
+
+/** 过期锁接管的仲裁 claim（每次 tryAcquireActive 的接管尝试写一个自己的文件，按名字选唯一赢家）。 */
+interface TakeoverClaim {
+  runId: RunId;
+  owner: string;
+  pid: number;
+  ts: number;
+}
+
+type LockVerdict = { kind: "mine" } | { kind: "held"; runId: RunId } | { kind: "stale" };
+
+/** 接管 claim 文件前缀（点开头：listRuns 不把它当 run 目录；文件也不是目录，不干扰 runs 枚举）。 */
+const TAKEOVER_PREFIX = ".active-takeover-";
+/** 等同一批接管者都把 claim 写下来再选赢家，避免后写者看不到先写者。 */
+const TAKEOVER_GRACE_MS = 40;
+/** 输家等待赢家把主锁落盘的窗口（超过仍未见主锁时按赢家 claim 的结果处理）。 */
+const TAKEOVER_WAIT_MS = 1500;
+/** claim 超过此时长视为崩溃/悬挂残留，不再参与仲裁（正常接管是毫秒级）。 */
+const TAKEOVER_CLAIM_STALE_MS = 60_000;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** pid 存活探测：ESRCH = 已退出；EPERM = 存在但无权发信号（视为活着）。 */
+function pidAlive(pid: unknown): boolean {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  if (pid === process.pid) return true;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export interface Ledger {
   initRun(projectRoot: string, path: PathId, request: string, title?: string): Promise<{ runId: RunId; runDir: string }>;
   runDir(projectRoot: string, runId: RunId): Promise<string>;
@@ -41,9 +83,13 @@ export interface Ledger {
   /** 会话滚动摘要（契约 24/E 底座）：run 终态追加一行；新 run 注入最近 n 条作背景 */
   appendConversation(projectRoot: string, line: string): Promise<void>;
   recentConversation(projectRoot: string, n?: number): Promise<string[]>;
-  /** 契约 15（P1/TOCTOU 原子化）：wx 独占创建单活跃占位；被 active/gate 的 run 占着→返回占位 runId；终态/崩溃残留→接管重写返回 null */
+  /** 契约 15（P1/TOCTOU 原子化）：wx 独占创建单活跃占位（owner=本 ledger 实例）。
+   *  - 本实例已持有同一 run → null（自持幂等，续跑不误伤）；
+   *  - 他人持有（即使 runId 相同：同一 run 正被另一进程/实例驱动）→ 返回占位者 runId；
+   *  - 占位指向终态/崩溃残留（持有者 pid 不可达）→ 经 claim 仲裁原子接管后返回 null。
+   *  旧版无 owner/pid 的锁无法证明持有者存活，按过期锁走同一仲裁接管路径。 */
   tryAcquireActive(projectRoot: string, runId: RunId): Promise<RunId | null>;
-  /** 释放占位（仅当占位属于该 run；幂等，防误删他人占位） */
+  /** 释放占位（仅当占位属于该 run 且由本实例持有；旧版无 owner 按 runId 兼容；幂等，防误删他人占位） */
   releaseActive(projectRoot: string, runId: RunId): Promise<void>;
 }
 
@@ -70,6 +116,123 @@ export function runIdFor(path: PathId, titleOrRequest: string, now: () => Date, 
 
 export function createFsLedger(now: () => Date = () => new Date()): Ledger {
   const runsRoot = (projectRoot: string) => join(projectRoot, ".genpi", "runs");
+  // 每个 ledger 实例一个 owner：区分“同进程内的另一个实例 / 另一个进程”，同时保持本实例续跑幂等
+  const owner = `${process.pid}-${randomUUID()}`;
+  const lockPathOf = (projectRoot: string) => join(runsRoot(projectRoot), "active.lock");
+  const lockContent = (runId: RunId) =>
+    `${JSON.stringify({ runId, owner, pid: process.pid, ts: now().toISOString() })}\n`;
+
+  const readLock = async (lockPath: string): Promise<ActiveLockRecord | null> => {
+    try {
+      const raw = JSON.parse(await readFile(lockPath, "utf8")) as Partial<ActiveLockRecord>;
+      if (!raw || typeof raw.runId !== "string" || raw.runId.length === 0) return null;
+      return raw as ActiveLockRecord;
+    } catch {
+      return null; // 缺失/损坏锁 = 过期，可接管
+    }
+  };
+
+  const readRunStatus = async (projectRoot: string, runId: RunId): Promise<RunRecord["status"] | null> => {
+    try {
+      const rec = JSON.parse(await readFile(join(runsRoot(projectRoot), runId, "run.json"), "utf8")) as Partial<RunRecord>;
+      return typeof rec.status === "string" ? rec.status : null;
+    } catch {
+      return null; // run 缺失/不可读 = 崩溃残留，可接管
+    }
+  };
+
+  const evaluateLock = async (projectRoot: string, requestedRunId: RunId, lock: ActiveLockRecord | null): Promise<LockVerdict> => {
+    if (!lock) return { kind: "stale" };
+    const status = await readRunStatus(projectRoot, lock.runId);
+    const liveRun = status === "active" || status === "gate";
+    if (typeof lock.owner === "string") {
+      if (lock.owner === owner) {
+        if (lock.runId === requestedRunId) return { kind: "mine" };
+        return liveRun ? { kind: "held", runId: lock.runId } : { kind: "stale" };
+      }
+      // 其他实例：目标 run 仍活跃且持有者进程活着才是真占用；进程已死（崩溃残留）→ 可接管
+      return liveRun && pidAlive(lock.pid) ? { kind: "held", runId: lock.runId } : { kind: "stale" };
+    }
+    // 旧版锁（无 owner/pid）：无法证明持有者存活——运行态也走原子接管仲裁（升级后崩溃残留同样可恢复）
+    return { kind: "stale" };
+  };
+
+  /** 列出仍有效的接管 claim（pid 活着且未超时）；顺带清理死/过期 claim。按文件名时间序排序。 */
+  const liveTakeoverClaims = async (runsDir: string): Promise<{ name: string; runId: RunId }[]> => {
+    let names: string[];
+    try {
+      names = await readdir(runsDir);
+    } catch {
+      return [];
+    }
+    const out: { name: string; runId: RunId }[] = [];
+    for (const name of names) {
+      if (!name.startsWith(TAKEOVER_PREFIX)) continue;
+      try {
+        const raw = JSON.parse(await readFile(join(runsDir, name), "utf8")) as Partial<TakeoverClaim>;
+        const stale =
+          typeof raw.ts !== "number" || Date.now() - raw.ts > TAKEOVER_CLAIM_STALE_MS || !pidAlive(raw.pid);
+        if (stale) {
+          await rm(join(runsDir, name), { force: true }).catch(() => {});
+          continue;
+        }
+        if (typeof raw.runId !== "string" || typeof raw.owner !== "string" || typeof raw.pid !== "number") continue;
+        out.push({ name, runId: raw.runId });
+      } catch {
+        /* 正在写/已被清理的 claim：忽略，下一轮再看 */
+      }
+    }
+    return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  };
+
+  /** 过期锁的原子接管：每个参与者先写一个唯一 claim 文件（永不删别人的有效 claim），等待宽限期后
+   *  按文件名（时间序）选出唯一赢家；只有赢家 tmp+rename 替换主锁，输家只重读结果。
+   *  这样规避旧实现「读→rm→wx」里两个接管者互相删掉对方刚写入锁的双赢窗口。 */
+  const arbitrateTakeover = async (
+    projectRoot: string,
+    runId: RunId,
+  ): Promise<"acquired" | "retry" | { held: RunId }> => {
+    const runsDir = runsRoot(projectRoot);
+    const lockPath = join(runsDir, "active.lock");
+    const claimName = `${TAKEOVER_PREFIX}${String(Date.now()).padStart(16, "0")}-${process.pid}-${randomUUID()}`;
+    const claimPath = join(runsDir, claimName);
+    await writeFile(claimPath, JSON.stringify({ runId, owner, pid: process.pid, ts: Date.now() }), { flag: "wx" });
+    try {
+      await sleep(TAKEOVER_GRACE_MS);
+      const claims = await liveTakeoverClaims(runsDir);
+      const winner = claims[0];
+      if (!winner || winner.name !== claimName) {
+        // 输家：有界等待赢家落主锁；期间若主锁变为他人持有 → 直接返回占位者
+        const deadline = Date.now() + TAKEOVER_WAIT_MS;
+        for (;;) {
+          const verdict = await evaluateLock(projectRoot, runId, await readLock(lockPath));
+          if (verdict.kind === "mine") return "acquired";
+          if (verdict.kind === "held") return { held: verdict.runId };
+          if (Date.now() >= deadline) {
+            const still = (await liveTakeoverClaims(runsDir)).find((c) => c.name === winner?.name);
+            if (still) return { held: still.runId }; // 赢家 claim 仍有效：它即将落锁，按它占位处理
+            return "retry";
+          }
+          await sleep(15);
+        }
+      }
+      // 赢家：写锁前再判一次（防止评估后、写锁前已有别的路径把主锁变成有效占位）
+      const verdict = await evaluateLock(projectRoot, runId, await readLock(lockPath));
+      if (verdict.kind === "mine") return "acquired";
+      if (verdict.kind === "held") return { held: verdict.runId };
+      const tmp = join(runsDir, `${TAKEOVER_PREFIX}${process.pid}-${randomUUID()}.tmp`);
+      try {
+        await writeFile(tmp, lockContent(runId));
+        await rename(tmp, lockPath); // 原子替换：读方永远看不到半截 JSON
+      } finally {
+        await rm(tmp, { force: true }).catch(() => {});
+      }
+      return "acquired";
+    } finally {
+      await rm(claimPath, { force: true }).catch(() => {});
+    }
+  };
+
   return {
     async initRun(projectRoot, path, request, title) {
       let seq = 0;
@@ -167,46 +330,36 @@ export function createFsLedger(now: () => Date = () => new Date()): Ledger {
       }
     },
     async tryAcquireActive(projectRoot, runId) {
-      const lockPath = join(runsRoot(projectRoot), "active.lock");
-      const write = () => writeFile(lockPath, `${JSON.stringify({ runId, ts: now().toISOString() })}\n`, { flag: "wx" });
-      try {
-        await write();
-        return null;
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      }
-      // 占位已存在：指向的 run 仍 active/gate 才拒绝（自持幂等）；终态/不可读/缺失（崩溃残留）→接管重写
-      let heldActive = false;
-      let held: RunId | undefined;
-      try {
-        held = (JSON.parse(await readFile(lockPath, "utf8")) as { runId: RunId }).runId;
-        const rec = JSON.parse(await readFile(join(runsRoot(projectRoot), held, "run.json"), "utf8")) as RunRecord;
-        heldActive = rec.status === "active" || rec.status === "gate";
-      } catch {
-        /* 占位不可读/run 缺失 → 可接管 */
-      }
-      if (held && heldActive) return held;
-      await rm(lockPath, { force: true });
-      try {
-        await write();
-        return null;
-      } catch {
-        // 接管窗口又输给并发者：重读占位者返回（不可读则占位符，调用方按冲突处理）
+      const lockPath = lockPathOf(projectRoot);
+      for (let attempt = 0; attempt < 4; attempt++) {
+        // 快路径：wx 独占创建（原子）
         try {
-          return (JSON.parse(await readFile(lockPath, "utf8")) as { runId: RunId }).runId;
-        } catch {
-          return "?";
+          await writeFile(lockPath, lockContent(runId), { flag: "wx" });
+          return null;
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
         }
+        const verdict = await evaluateLock(projectRoot, runId, await readLock(lockPath));
+        if (verdict.kind === "mine") return null;
+        if (verdict.kind === "held") return verdict.runId;
+        // 过期/旧版锁：原子仲裁接管（同批接管者只有一个赢家）
+        const outcome = await arbitrateTakeover(projectRoot, runId);
+        if (outcome === "acquired") return null;
+        if (outcome === "retry") continue;
+        return outcome.held;
       }
+      // 多次重试仍无法裁定：按仍被占用处理（调用方会拒绝推进），绝不谎报成功
+      const verdict = await evaluateLock(projectRoot, runId, await readLock(lockPath));
+      if (verdict.kind === "mine") return null;
+      if (verdict.kind === "held") return verdict.runId;
+      return (await readLock(lockPath))?.runId ?? runId;
     },
     async releaseActive(projectRoot, runId) {
-      const lockPath = join(runsRoot(projectRoot), "active.lock");
-      try {
-        const held = (JSON.parse(await readFile(lockPath, "utf8")) as { runId: RunId }).runId;
-        if (held === runId) await rm(lockPath, { force: true });
-      } catch {
-        /* 无占位/不可读：幂等 */
-      }
+      const lockPath = lockPathOf(projectRoot);
+      const lock = await readLock(lockPath);
+      if (!lock || lock.runId !== runId) return; // 无占位/已被他人接管：幂等无操作
+      if (typeof lock.owner === "string" && lock.owner !== owner) return; // 只释放本实例持有的占位
+      await rm(lockPath, { force: true }); // 旧版无 owner 的锁按 runId 兼容释放
     },
   };
 }
