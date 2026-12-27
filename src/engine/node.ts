@@ -112,6 +112,19 @@ export function nodeInstruction(state: StandaloneState, request: string, inDir: 
     .join("\n\n");
 }
 
+/** 工具进度行（CLI stderr 用，纯函数测试面）：bash→command、read/edit→path、其余取首个字符串值；长则 72 字截断 */
+export function formatToolLine(name: string, args: unknown): string {
+  const a = (args ?? {}) as Record<string, unknown>;
+  const first = ["command", "pattern", "path", "query"].map((k) => a[k]).find((v) => typeof v === "string" && v.length > 0) as string | undefined; // pattern 先于 path：grep 类显示模式比路径更有信息量
+  let detail = first ?? "";
+  if (!detail) {
+    const anyStr = Object.values(a).find((v) => typeof v === "string" && v.length > 0) as string | undefined;
+    detail = anyStr ?? "";
+  }
+  if (detail.length > 72) detail = detail.slice(0, 72) + "…";
+  return detail ? `${name} · ${detail}` : name;
+}
+
 export interface NodeDeps {
   runner: StepRunner;
   resources: ResourceProvider;
@@ -176,7 +189,10 @@ export async function runNodeCli(argv: string[], deps?: { config: ResolvedConfig
   const config = deps?.config ?? resolveConfig(process.cwd(), applyDataRoot(process.env.HOME ?? process.env.USERPROFILE ?? "."));
   const runner = deps?.runner ?? createPiStepRunner({ models: config.models, persistStepSessions: config.persistStepSessions });
   const resources = deps?.resources ?? (await import("../resources")).createResourceProvider();
-  const r = await runNode({ runner, resources }, { ...parsed.args, ...(paths.inDir ? { inDir: paths.inDir } : {}) });
+  console.error(`▸ ${parsed.args.state} 运行中（${resolve(parsed.args.cwd)}）…`); // 反沉默：起跑即有反馈（stderr，不污染 stdout 管道）
+  const r = await runNode({ runner, resources }, { ...parsed.args, ...(paths.inDir ? { inDir: paths.inDir } : {}) }, (e) => {
+    if (e.type === "tool_start") console.error(`  ▸ ${formatToolLine(e.name, e.args)}`); // 工具逐行进度；文本增量不上屏（防刷屏，末尾有摘要）
+  });
   if (!r.ok) {
     console.error(`✗ ${parsed.args.state} 失败：${r.summary}`);
     return 1;

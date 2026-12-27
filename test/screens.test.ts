@@ -13,6 +13,7 @@ import {
   stepFlushText,
   stripAnsi,
   stripResultBlock,
+  criticHint,
 } from "../src/tui/screens";
 
 describe("chat screens（无选项语义）", () => {
@@ -65,6 +66,11 @@ describe("chat screens（无选项语义）", () => {
     expect(out).toMatch(/c <修改意见>/);
     expect(gateHint()).toContain("r 终止");
     expect(gateHint()).toContain("p 预览"); // 预览按需拉取
+  });
+  it("criticHint（契约 35）：首见 CRITIC 一行教学——说明不等待人工", () => {
+    expect(criticHint()).toContain("CRITIC 设计评审");
+    expect(criticHint()).toContain("自动打回");
+    expect(criticHint()).toContain("不等待人工");
     // T26：首门禁教学一次，后续门禁 1 行化（无 hint 行）
     const collapsed = renderGateBlock({ gate: "GATE_MR", artifact: "MR 变更摘要" }, false);
     expect(collapsed.split("\n")).toHaveLength(1);

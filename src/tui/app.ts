@@ -17,7 +17,8 @@ import { isResumable } from "../engine/ledger";
 import { fmtUsage } from "../engine/loop-engine";
 import { RunQueue, type QueuedRequest, type QueuedRoute } from "../engine/queue";
 import { UPGRADE_TOOL_NAME, chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
-import { applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome } from "./screens";
+import {
+  criticHint, applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome } from "./screens";
 
 export const VERSION = pkg.version; // 单源：package.json（消 dual-maintenance 漂移）
 
@@ -350,6 +351,10 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       case "state_entered":
         endStreamWidget();
         live = createStepLiveState(e.state);
+        if (e.state === "CRITIC" && !criticTaught) { // 契约 35：首见教学一行（防「这个状态在干嘛」的沉默困惑）
+          criticTaught = true;
+          say(criticHint());
+        }
         // T26：状态行不进聊天流——footer(setStatus) 与 widget 标题已实时显示，聊天流只留需要用户在场的节点；
         // 日常手感#3：footer 常显预算余量（进入新状态重置，扣减时刷新——VERIFY 循环时不再盲猜还剩几次）
         footerState = e.state;
@@ -410,6 +415,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   /** 门禁预览文本（p 命令按需拉取；GATE_MR 用引擎 diff 统计，文件型门禁读头部）。 */
   let gatePreviewText: () => string = () => "（无预览）";
   let gateTaught = false; // 首门禁带 a/c/r/p 教学，此后 1 行化（T26）
+  let criticTaught = false; // 契约 35：首见 CRITIC 一行教学
 
   function handleGate(gate: string, artifactPath: string, preview?: string, consequence?: string, rounds?: number, roundsCap?: number): void {
     phase = "gate";

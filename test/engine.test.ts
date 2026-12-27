@@ -1593,6 +1593,7 @@ describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
     const engine = new LoopEngine(w.deps);
     const runId = await engine.start("feature", w.request, undefined, { tier: "t2" });
     expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_DESIGN" }); // 人审
+    expect((w.events.at(-1) as { artifactPath: string }).artifactPath).toContain("critic 已通过"); // 契约 35：门禁块（TUI/ACP）可见评审结论
     const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { criticVerdict?: string };
     expect(rec.criticVerdict).toBe("pass"); // 裁决落账（resume 恢复后策略判定仍可得）
     const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
