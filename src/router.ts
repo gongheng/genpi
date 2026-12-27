@@ -43,11 +43,20 @@ export function polishTitle(request: string): string {
 }
 
 /** 启发式路由：chat（整句问候/闲聊）→ research 优先 → prd → bugfix → ops → 默认 feature；tier 存疑就高；标题本地修饰兑底。 */
+/** 堆栈特征判定（契约 39，纯函数测试面）：帧行（at …）+ 错误词/位置标记 同时命中才判堆栈——
+ *  避免普通文本里一句「at 十点开会」误判。贴报错 = 修复意图的最强信号，直达 bugfix。 */
+export function isStackTrace(text: string): boolean {
+  const frames = /(^|\n)\s*(at\s+\S|File\s+")/.test(text); // JS「at …」/ Python「File "…"」两种帧行
+  const marker = /\b\w*(Error|Exception|Panic)\b|Traceback \(most recent call last\)|\w+\.\w+:\d+:\d+/.test(text);
+  return frames && marker;
+}
+
 export function heuristicRoute(request: string): RouteResult {
   const tier: Tier = T2_KW.test(request) ? "t2" : T0_KW.test(request) ? "t0" : "t1";
   const waive = WAIVE_KW.test(request);
   const title = polishTitle(request);
   if (CHAT_KW.test(request.trim())) return { path: "chat", tier, waive, title, reason: "问候/闲聊，直接对话", by: "heuristic" };
+  if (isStackTrace(request)) return { path: "bugfix", tier, waive, title, reason: "命中堆栈特征（贴报错直达修复，契约 39）", by: "heuristic" };
   if (RESEARCH_KW.test(request)) return { path: "research", tier, waive, title, reason: "命中调研类关键词", by: "heuristic" };
   if (PRD_KW.test(request)) return { path: "prd", tier, waive, title, reason: "命中 PRD 类关键词", by: "heuristic" };
   if (BUGFIX_KW.test(request)) return { path: "bugfix", tier, waive, title, reason: "命中修复类关键词", by: "heuristic" };

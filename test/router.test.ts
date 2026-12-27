@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRouterPrompt, chatToolPolicy, heuristicRoute, isQuestionShaped, maxTier, parsePrefix, polishTitle, routeRequest } from "../src/router";
+import { buildRouterPrompt, chatToolPolicy, heuristicRoute, isQuestionShaped, maxTier, parsePrefix, polishTitle, routeRequest, isStackTrace } from "../src/router";
 
 describe("router", () => {
   it("① 启发式：research 优先于 bugfix（'调研修复方案'→research）", () => {
@@ -241,5 +241,21 @@ describe("router", () => {
     expect(pr).toContain("五行");
     expect(pr).not.toContain("followup");
     expect(buildRouterPrompt("接着上面做", "调研登录方案")).toContain("六行");
+  });
+});
+
+describe("贴报错直达修复（契约 39）", () => {
+  it("堆栈特征（帧行+错误词）→ bugfix 直达；普通文本/纯问句不误判", () => {
+    const stack = "TypeError: Cannot read properties of undefined\n    at exports.render (/app/src/ui.js:42:13)\n    at Module._compile (node:internal,1:1)";
+    const r = heuristicRoute(stack);
+    expect(r.path).toBe("bugfix");
+    expect(r.reason).toContain("堆栈特征");
+    expect(heuristicRoute("随便聊聊，at 十点开会讨论处理流程").path).not.toBe("bugfix"); // 无堆栈特征不误判（BUGFIX_KW 亦不命中）
+    expect(heuristicRoute("这个 bug 是怎么产生的？想了解原理").path).toBe("bugfix"); // 既有关键词路径不变
+  });
+  it("isStackTrace 纯函数：Python traceback / :d+:d 位置标记也认；无帧行不认", () => {
+    expect(isStackTrace("Traceback (most recent call last):\n  File \"a.py\", line 3, in <module>\n    boom")).toBe(true);
+    expect(isStackTrace("warning: config at line 10:20 loaded")).toBe(false); // 无 at 帧行
+    expect(isStackTrace("at 十点开会")).toBe(false);
   });
 });

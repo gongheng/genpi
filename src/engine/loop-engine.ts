@@ -6,6 +6,7 @@ import type { ResolvedConfig } from "../config";
 import type { CommandEvidence, EngineEvent, GateDecision, PathId, RunId, RunRecord, StateId, StepEvent, StepResult, StepRunner, StepSpec, Tier } from "../types";
 import type { Ledger } from "./ledger";
 import { chainFor, gateAutoReason, isValidState, PATHS, roleFor, type PathDef } from "./paths";
+import { isStackTrace } from "../router";
 import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, tick } from "./tasks";
 import { ARTIFACT_FILE, artifactDefect, criticBlockedItems, readCriticVerdict } from "./artifacts";
 import { masksExitCode } from "../agent/step-runner";
@@ -858,7 +859,7 @@ export class LoopEngine {
     this.steering.set(runId, []);
     const qa = this.qa.get(runId) ?? "";
     const parent = this.parentCtx.get(runId);
-    const recent = await this.deps.ledger.recentConversation(this.deps.projectRoot, 5); // 契约 24/E：滚动背景（最近 5 条）
+    const recent = await this.deps.ledger.recentConversation(this.deps.projectRoot, this.deps.config.memory?.recent ?? 5); // 契约 24/E + 40：滚动背景条数可配
     let followupHint = "";
     if (parent) {
       if (def?.id === "research") followupHint = "先读前轮 conclusion.md，在其基础上修订/追加（演进），不要从零重写";
@@ -891,6 +892,7 @@ export class LoopEngine {
       recent.length ? `# 近期会话背景（滚动摘要，参考）\n${recent.join("\n")}` : "",
       steering ? `# 用户新指示（steering）\n${steering}` : "",
       machineFail ? `# 上一步机器校验失败（必须修正）：${machineFail}` : "",
+      state === "REPRODUCE" && isStackTrace(request) ? "# 原始报错即复现目标（契约 39）：需求原话里的堆栈就是要复现的错——先原样跑出它（命令/步骤常在报错上文），再进入根因分析" : "",
       tier === "t2" && state === "DESIGN" ? "# T2 高风险（契约 20）：design.md 必须含「回滚预案」节——失败如何回退、影响面与止血步骤" : "",
       tier === "t2" && state === "REVIEW" ? "# T2 高风险（契约 20）：审查在 spec/quality 两轴外增加安全轴——认证/鉴权/加密/注入/越权/敏感信息泄露" : "",
       ARTIFACT_STATES.has(state) ? "# 产物文档标题用简短动宾短语概括目标（≤12字），禁止照抄需求原话" : "",

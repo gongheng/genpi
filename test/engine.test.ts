@@ -1673,3 +1673,26 @@ describe("t0 in-place 轻路径（契约 38）", () => {
     expect(w.mergeCalls).toHaveLength(1);
   });
 });
+
+describe("贴报错直达与记忆注入（契约 39/40）", () => {
+  it("㊿e 贴堆栈 → REPRODUCE 指令带「原始报错即复现目标」提示", async () => {
+    const w = makeWorld(() => ({ result: ok() }), "TypeError: boom\n    at render (/a.js:1:2)");
+    await new LoopEngine(w.deps).start("bugfix", w.request);
+    const repro = w.runner.calls.find((c) => c.state === "REPRODUCE");
+    expect(repro?.instruction).toContain("原始报错即复现目标");
+    expect(repro?.instruction).toContain("TypeError: boom"); // 需求原话（堆栈全文）随指令
+  });
+
+  it("㊿f memory.recent：滚动背景注入条数可配（缺省 5）", async () => {
+    const w = makeWorld(() => ({ result: ok() }), "加定时发布", { config: { memory: { recent: 1 } } });
+    const ledger = w.deps.ledger;
+    await ledger.appendConversation(w.projectRoot, "- feature [feature/加定时发布A] 最早的背景行");
+    await ledger.appendConversation(w.projectRoot, "- feature [feature/加定时发布B] 最新的背景行");
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    const first = w.runner.calls[0];
+    expect(first.instruction).toContain("最新的背景行");
+    expect(first.instruction).not.toContain("最早的背景行"); // recent=1：只注入 1 条
+    void runId;
+  });
+});

@@ -24,6 +24,8 @@ export interface ResolvedConfig {
   /** 门禁策略（契约 32）：按门禁调严松——严格度本身是代码可配置策略，「机器强制」不变（自动批准同样由引擎代码执行，模型无权放行）。
    *  缺省全部 always（现状不变）。mr=never 为高风险配置：GATE_MR 自动批准=推送+建 PR+自动合并，零人工门。 */
   gates?: GatesConfig;
+  /** 跨 run 记忆注入量（契约 40）：滚动背景注入条数（conversation.md 尾部），缺省 5 */
+  memory?: { recent?: number };
   /** 推理档位（按角色）：思考过程的成本/质量旋钮——澄清/计划/验证类轻思考，评审/实现类深思考。
    *  缺省不配置 = 跟随 settings 全局档位（现状不变）。SDK 按模型能力 clamp。 */
   thinking?: Partial<Record<ModelRole, ThinkingLevel>>;
@@ -197,6 +199,17 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
     gateChangeBudget,
     models: { ...(user.value.models as object), ...(project.value.models as object) } as ResolvedConfig["models"],
     ...normalizeThinking(user.value.thinking, join(agentDir, "settings.json"), warnings, project.value.thinking, join(projectRoot, ".genpi", "config.json")),
+    ...(() => {
+      const m = merged.memory;
+      if (m === undefined) return {};
+      if (typeof m !== "object" || m === null || Array.isArray(m)) {
+        warnings.push("memory 配置应为对象（{ recent: n }），已忽略");
+        return {};
+      }
+      const recent = typeof m.recent === "number" && Number.isInteger(m.recent) && m.recent >= 1 ? m.recent : undefined;
+      if (m.recent !== undefined && recent === undefined) warnings.push(`memory.recent 应为 ≥1 的整数，已用默认 5：${String(m.recent)}`);
+      return recent !== undefined ? { memory: { recent } } : {};
+    })(),
     ...(typeof merged.worktreeSetup === "string" && merged.worktreeSetup.trim() ? { worktreeSetup: merged.worktreeSetup.trim() } : {}),
     ...(typeof merged.persistStepSessions === "boolean" ? { persistStepSessions: merged.persistStepSessions } : {}),
     ...(() => {
