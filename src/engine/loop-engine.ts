@@ -587,12 +587,15 @@ export class LoopEngine {
               this.#emit({ type: "run_stopped", runId, reason: `设计评审打回已达上限（${rounds}/${this.deps.config.gateChangeBudget}）——run 转 stopped；--resume 可续` });
               return;
             }
-            const blocked = criticBlockedItems(runDir).join("；");
-            this.machineFail.set(runId, `设计评审阻断项（critic 第 ${rounds}/${this.deps.config.gateChangeBudget} 轮）：${blocked}——逐项修正 design.md`);
+            const blocked = criticBlockedItems(runDir);
+            this.machineFail.set(runId, `设计评审阻断项（critic 第 ${rounds}/${this.deps.config.gateChangeBudget} 轮）：${blocked.join("；")}——逐项修正 design.md`);
             rec.currentState = "DESIGN";
             await this.deps.ledger.writeRun(runDir, rec);
             await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "CRITIC", to: "DESIGN", event: "critic_blocked", note: `打回 ${rounds}/${this.deps.config.gateChangeBudget}` });
-            this.#emit({ type: "run_warning", runId, note: `设计评审未通过（${rounds}/${this.deps.config.gateChangeBudget}）：阻断项已注入 DESIGN 重试指令` });
+            // 反沉默：告警即带阻断项内容（前两条，超长截断）——用户不必翻 critic.md 才知道设计哪里不行
+            const preview = blocked.slice(0, 2).map((b) => (b.length > 60 ? `${b.slice(0, 60)}…` : b)).join("；");
+            const more = blocked.length > 2 ? ` 等 ${blocked.length} 条` : "";
+            this.#emit({ type: "run_warning", runId, note: `设计评审未通过（${rounds}/${this.deps.config.gateChangeBudget}）：${preview}${more}——已注入 DESIGN 重试指令` });
             continue;
           }
         }
