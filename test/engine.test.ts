@@ -1560,7 +1560,8 @@ describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
     expect(designCalls[1].instruction).toContain("设计评审阻断项");
     expect(designCalls[1].instruction).toContain("补时区设计"); // 阻断项原文注入（已勾选 [x] 项不回注）
     expect(designCalls[1].instruction).not.toContain("已修的项");
-    expect(w.events.some((e) => e.type === "run_warning" && (e as { note: string }).note.includes("设计评审未通过"))).toBe(true);
+    const warn = w.events.find((e) => e.type === "run_warning" && (e as { note: string }).note.includes("设计评审未通过")) as { note: string } | undefined;
+    expect(warn?.note).toContain("补时区设计"); // 反沉默：告警即带阻断项内容，不必翻 critic.md
     const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
     expect(hist).toContain('"event":"critic_blocked"');
     expect(hist).toContain('"event":"gate_auto"'); // 第二轮通过后自动放行

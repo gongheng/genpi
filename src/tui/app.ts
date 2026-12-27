@@ -272,10 +272,20 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   // 日常手感#3：footer 常显状态+预算余量（进入新状态重置，budget_changed 刷新——VERIFY 循环不再盲猜还剩几次）
   let footerState = "";
   let footerBudget = "";
+  let queueCount = 0; // 队列深度常显（反沉默：入队瞬间两行提示会滚走，run 中看不到「还有几个待办」）
+  async function refreshQueueCount(): Promise<void> {
+    try {
+      queueCount = (await runQueue.list()).length;
+    } catch {
+      /* 读失败保持现值（footer 是辅助面，不为它报错） */
+    }
+    refreshFooter();
+  }
   function refreshFooter(): void {
     // 交互 P2 微文案：相位决定打字语义——footer 常驻提示「此刻打字会发生什么」（run=插话/1-5 入队）
     const hint = phase === "run" ? " · 打字=插话（1-5 入队）" : "";
-    status(`${currentPath} · ${footerState}${footerBudget ? ` · ${footerBudget}` : ""}${hint}`);
+    const queue = queueCount > 0 ? ` · 队列 ${queueCount}` : "";
+    status(`${currentPath} · ${footerState}${footerBudget ? ` · ${footerBudget}` : ""}${queue}${hint}`);
   }
   function scheduleWidget(): void {
     if (widgetTimer) return; // 合帧：高频 delta 合并为每 80ms 一次重绘
@@ -534,6 +544,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     if (!next) return;
     pumping = true;
     try {
+      void refreshQueueCount(); // 取出即刷新（footer 队列深度-1）
       say(`▶ 队列接续：「${next.route.title ?? cutBoundary(next.text, 24)}」`);
       startWorkRun(next.text, next.route, false, () => handleQueueStartFail(next));
     } finally {
@@ -552,6 +563,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       }
       try {
         await runQueue.requeueFront({ ...item, failCount: fc });
+        void refreshQueueCount();
       } catch (e) {
         say(`⚠ 队列重投失败（该项已丢弃）：${String(e)}`);
         return;
@@ -579,6 +591,8 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
         by: "prefix",
       });
       const n = (await runQueue.list()).length;
+      queueCount = n;
+      refreshFooter();
       say(`📥 已入队（第 ${n} 位）：[${path}] 「${cutBoundary(p.text, 24)}」——当前 run 结束后自动开始`);
       say("   /genpi-queue 查看 · /genpi-queue drop <序号> 移除");
     } catch (e) {
@@ -612,6 +626,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       return;
     }
     await runQueue.remove(it.id);
+    void refreshQueueCount();
     say(`🗑 已移除「${it.route.title ?? cutBoundary(it.text, 30)}」`);
   }
 
@@ -670,6 +685,8 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       if (active) {
         await runQueue.push(route.text, { path: workPath, tier: route.tier, waive: route.waive, waiveReason: route.reason, title: route.title, reason: route.reason, by: route.by, followUp: route.followUp });
         const n = (await runQueue.list()).length;
+        queueCount = n;
+        refreshFooter();
         say(`📥 已入队（第 ${n} 位）：「${route.title ?? cutBoundary(route.text, 24)}」——run ${active.id} 结束后自动开始`);
         say("   /genpi-queue 查看 · /genpi-queue drop <序号> 移除");
         status(undefined);
@@ -781,6 +798,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       // 刷新，但欢迎与续跑提示整个进程只发一次（/new /resume 切会话同理不重发，状态与 session 无关）
       if (booted) return;
       booted = true;
+      void refreshQueueCount(); // 启动即校准队列深度（上次进程遗留的待办也可见）
       void (async () => {
         try {
           const runs = await ledger.listRuns(opts.projectRoot);
