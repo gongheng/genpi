@@ -260,3 +260,24 @@ describe("t0Mode 轻路径形态（契约 38）", () => {
     }
   });
 });
+
+describe("clarifyMode 澄清模式（契约 46）", () => {
+  it("grill/batch 收窄保留；非法值警告回 grill；缺省无字段（grill 语义）", () => {
+    const home = mkd();
+    const project = mkd();
+    try {
+      mkdirSync(join(project, ".genpi"), { recursive: true });
+      writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ clarifyMode: "batch" }));
+      expect(resolveConfig(project, home).clarifyMode).toBe("batch");
+      writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ clarifyMode: "苏格拉底" }));
+      const c2 = resolveConfig(project, home);
+      expect(c2.clarifyMode).toBe("grill");
+      expect(c2.warnings.some((w) => w.includes("clarifyMode"))).toBe(true);
+      rmSync(join(project, ".genpi", "config.json"));
+      expect(resolveConfig(project, home).clarifyMode).toBeUndefined();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+});

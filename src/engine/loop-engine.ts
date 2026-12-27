@@ -46,7 +46,7 @@ export interface EngineDeps {
 }
 
 export const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
-  CLARIFY: "澄清需求并产出 requirements.md（背景与目标/范围内/范围外/功能需求/验收标准/开放问题，节用 markdown 标题——缺节不放行）：先读仓库代码与事实卡，能自查的不问用户；只问会改变实现选择的问题（每行以 ❓ 开头，≤5 个）；问完或无疑问即产出 requirements.md 保存到运行目录（验收标准必须可测）",
+  CLARIFY: "拷问式澄清（契约 46）并产出 requirements.md（背景与目标/范围内/范围外/功能需求/验收标准/开放问题，节用 markdown 标题——缺节不放行）：先读仓库代码与事实卡，能自查的不问用户；一轮一问（紧密子问题可合并），每问以 ❓ 开头并附 2–4 个具体选项供快速确认（用户可自答）；收到答案先 1–2 句确认决策，再基于答案追问下一个分支；决策分支走完即产出 requirements.md 保存到运行目录（验收标准必须可测；决策记录写入对应条目）",
   DESIGN: "写 design.md（动机与范围/技术方案/行为契约，节用 markdown 标题——缺节不放行），保存到运行目录",
   CRITIC: "设计评审（只审不写）：读运行目录 requirements.md（无则以需求原话为基准）与 design.md 逐条核对（需求覆盖/技术可行），产出 critic.md（## 覆盖矩阵：需求要点 ↔ 设计对应；## 阻断项：不解决就不能进计划的问题，每项一行 `- [ ] 描述`，无则写「无」——节用 markdown 标题，缺节不放行；阻断项会被引擎解析并打回 DESIGN）",
   PLAN: "基于 design.md 与 requirements.md 写 tasks.md（原子任务清单，每个任务一行以 `- [ ] ` 开头、行内含文件/步骤/验收命令——引擎按 `- [ ]` 行逐任务驱动 IMPLEMENT，无此格式不被接受；验收命令须可失败——优先裸命令（npm test/grep -q/diff），管道末段须为可断言命令（grep/test/diff/jq 等），echo/true/$(…)/末段 head|tail 管道会被机器剔除）；契约 42 追溯：每个任务行末标注对应需求编号（如 (MUST-1)），requirements.md 的每条 MUST 都必须有任务覆盖——引擎做双向追溯校验，断链不放行",
@@ -964,6 +964,7 @@ export class LoopEngine {
       steering ? `# 用户新指示（steering）\n${steering}` : "",
       machineFail ? `# 上一步机器校验失败（必须修正）：${machineFail}` : "",
       state === "REPRODUCE" && isStackTrace(request) ? "# 原始报错即复现目标（契约 39）：需求原话里的堆栈就是要复现的错——先原样跑出它（命令/步骤常在报错上文），再进入根因分析" : "",
+      state === "CLARIFY" && (this.deps.config.clarifyMode ?? "grill") === "batch" ? "# 澄清模式：batch——一次性列齐全部澄清问题（每行 ❓ ≤5 个），不要逐轮追问" : "",
       state === "CRITIC" && existsSync(join(runDir, "requirements.md")) ? "# 评审基准：运行目录 requirements.md（逐条对照其功能需求与验收标准；它已被用户确认，优先于需求原话）" : "",
       tier === "t2" && state === "DESIGN" ? "# T2 高风险（契约 20）：design.md 必须含「回滚预案」节——失败如何回退、影响面与止血步骤" : "",
       tier === "t2" && state === "REVIEW" ? "# T2 高风险（契约 20）：审查在 spec/quality 两轴外增加安全轴——认证/鉴权/加密/注入/越权/敏感信息泄露" : "",

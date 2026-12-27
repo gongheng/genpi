@@ -24,6 +24,8 @@ export interface ResolvedConfig {
   /** 门禁策略（契约 32）：按门禁调严松——严格度本身是代码可配置策略，「机器强制」不变（自动批准同样由引擎代码执行，模型无权放行）。
    *  缺省全部 always（现状不变）。mr=never 为高风险配置：GATE_MR 自动批准=推送+建 PR+自动合并，零人工门。 */
   gates?: GatesConfig;
+  /** 澄清模式（契约 46）：grill=拷问式（一轮一问+选项+决策树深挖，缺省）；batch=一次性列齐 ≤5 问（旧行为） */
+  clarifyMode?: "grill" | "batch";
   /** 跨 run 记忆注入量（契约 40）：滚动背景注入条数（conversation.md 尾部），缺省 5 */
   memory?: { recent?: number };
   /** 推理档位（按角色）：思考过程的成本/质量旋钮——澄清/计划/验证类轻思考，评审/实现类深思考。
@@ -192,6 +194,12 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
     branchPrefix: merged.branchPrefix ?? defaults.branchPrefix,
     worktreeDir: merged.worktreeDir ?? defaults.worktreeDir,
     budget: typeof merged.budget === "number" ? merged.budget : defaults.budget,
+    ...(() => {
+      if (merged.clarifyMode === undefined) return {};
+      if (merged.clarifyMode === "grill" || merged.clarifyMode === "batch") return { clarifyMode: merged.clarifyMode };
+      warnings.push(`clarifyMode 值无效（${String(merged.clarifyMode)}）：可用 grill / batch，已用默认 grill`);
+      return { clarifyMode: "grill" };
+    })(),
     ...(merged.t0Mode !== undefined ? (() => {
       if (merged.t0Mode === "in-place" || merged.t0Mode === "isolated") return { t0Mode: merged.t0Mode };
       warnings.push(`t0Mode 值无效（${String(merged.t0Mode)}）：可用 isolated / in-place，已用默认 isolated`);

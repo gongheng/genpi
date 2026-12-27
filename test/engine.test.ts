@@ -1876,3 +1876,18 @@ describe("精准实现四件套（契约 42/43/44/45）", () => {
     expect(facts).toContain("- `npm test`"); // 验收命令自动补录
   });
 });
+
+describe("拷问式澄清（契约 46）", () => {
+  it("㊿n batch 模式注入澄清模式指令；grill 缺省不注入（方法论承载）", async () => {
+    const wb = makeWorld(() => ({ result: ok() }), "加定时发布", { config: { clarifyMode: "batch" } });
+    await new LoopEngine(wb.deps).start("feature", wb.request);
+    const clarifyB = wb.runner.calls.find((c) => c.state === "CLARIFY")!;
+    expect(clarifyB.instruction).toContain("澄清模式：batch");
+    expect(clarifyB.instruction).toContain("一次性列齐");
+    const wg = makeWorld(() => ({ result: ok() }), "加定时发布");
+    await new LoopEngine(wg.deps).start("feature", wg.request);
+    const clarifyG = wg.runner.calls.find((c) => c.state === "CLARIFY")!;
+    expect(clarifyG.instruction).not.toContain("澄清模式：batch");
+    expect(clarifyG.instruction).toContain("❓"); // grill 语义仍在状态任务里
+  });
+});
