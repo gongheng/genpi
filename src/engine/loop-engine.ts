@@ -61,12 +61,14 @@ export const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
   DEBUG: "诊断 VERIFY 失败：重跑失败命令，定位根因与最小修复方案，写入运行目录 diagnosis-latest.md（修复态会自动读取）。写完文件后必须按本步约定提交结果（submit_result 工具，无法调工具时用 yaml 结果块结尾 ok/summary/artifacts/evidence），没有结果即判失败",
   PRD: "写 prd.md（背景与目标/用户故事/验收标准/非目标/优先级与分期，节用 markdown 标题——缺节不放行），保存到运行目录",
   EXECUTE: "执行运维操作（ops，契约 30）：先只读核对事实（分支 / 工作树 / PR 状态）→ 列出将变更的引用与不可逆项 → 再执行；删分支 / worktree 类命令执行前 MUST 以单行 ❓ 向用户确认（需求原话或 CLARIFY 勾选已逐项指明对象的可跳过）；结果报告合并 / 删除 / 保留了什么",
+  DESIGN_SYSTEM: "产出设计系统 design-system.md（风格与模式/配色/字体/页面结构/反模式，节用 markdown 标题——缺节不放行）：①优先使用 ui-ux-pro-max 技能——检测 ~/.agents/skills/ui-ux-pro-max/scripts/search.py 或 .agents/skills/ui-ux-pro-max/scripts/search.py 是否存在，存在则运行 python3 <路径> \"<需求关键词>\" --design-system -f markdown（需求关键词取自需求描述的产品类型），把输出整理成 design-system.md 各节；②技能不存在则自行按行业惯例产出（配色给出具体色值、字体给出具体组合、反模式至少 3 条）；③页面结构节列出原型将覆盖的页面清单（与需求核心流程对应）",
+  PROTOTYPE: "按运行目录 design-system.md 写静态原型页集到运行目录 prototype/ 子目录：①入口必须为 prototype/index.html（单文件 HTML + Tailwind CDN，双击可开，无构建依赖、无业务逻辑）；②页面集合覆盖 design-system.md 页面结构节列出的全部页面，页面间相对链接互跳（导航可走通）；③严格遵循设计系统的配色/字体/反模式（不引入清单外颜色）；④可用 --persist 产出的 preview.html 仅作设计参考，不属交付物；⑤完成后在结果块 artifacts 里列出全部页面文件（相对运行目录路径）",
 };
 
 const QA_MAX_ROUNDS = 5;
 const now = () => new Date().toISOString();
 /** 产出文档的状态：指令强制标题用简短动宾短语，不复述需求原话（T22） */
-const ARTIFACT_STATES = new Set<StateId>(["CLARIFY", "DESIGN", "CRITIC", "PLAN", "PRD", "RESEARCH"]);
+const ARTIFACT_STATES = new Set<StateId>(["CLARIFY", "DESIGN", "CRITIC", "PLAN", "PRD", "RESEARCH", "DESIGN_SYSTEM"]);
 
 /** 回合内直注包装：标明用户中途指示 + 重申本步结果协议（插话调整方向，不得破坏 StepResult 协议——
  *  模型在插话后仍须提交结果（submit_result 工具，或 yaml 结果块回退），parseResult/工具捕获才能结算本步）。 */
@@ -86,6 +88,7 @@ export class LoopEngine {
   private setupDone: Promise<boolean> | null = null; // 引导续体（含中断落账）——stop 委托给它并等待，保证单写者
   private runUsage = new Map<RunId, { input: number; output: number }>(); // 全程用量聚合（日常手感#4：run_done 携带总账）
   private machineFail = new Map<RunId, string>(); // 机器校验失败原因（当前唯一生产者：PLAN 产物校验）——注入重试指令，drive 的 ok 分支清除；与「模型自报失败」区分：这是引擎判的
+  private gateNote = new Map<RunId, string>(); // 门禁打回意见（decide request_changes）：注入重做态指令——原只落史不注入，模型盲改（自审发现，全路径共性修复）
   private pendingSessionIds = new Map<RunId, string[]>(); // 待落账的本步会话 id（#runStep 收集，drive 层单写者落账——与 runUsage 同模式）
 
   constructor(private deps: EngineDeps) {}
@@ -102,6 +105,7 @@ export class LoopEngine {
       this.parentCtx.delete(e.runId);
       this.runUsage.delete(e.runId);
       this.machineFail.delete(e.runId);
+      this.gateNote.delete(e.runId);
       // 注意：pendingSessionIds 不在此回收——它是「待落账」而非「运行时上下文」：run_stopped 可能早于 drive 的
       // 最后一次写（Q&A 挂起期间 stop：事件已发、drive 仍挂在 ask 上），此处删会把本步会话 id 丢掉。由 #driveLoop finally 清理。
     }
@@ -270,6 +274,8 @@ export class LoopEngine {
       const rounds = (rec.gateRounds?.[rec.currentState] ?? 0) + 1;
       rec.gateRounds = { ...(rec.gateRounds ?? {}), [rec.currentState]: rounds };
       rec.gateSinceTs = undefined;
+      // 打回意见注入重做态（自审发现的原缺口：原只落史不注入，模型盲改）——approve/reject 分支清除
+      if (d.note) this.gateNote.set(runId, d.note);
       if (rounds > this.deps.config.gateChangeBudget) {
         rec.status = "stopped";
         await this.deps.ledger.writeRun(runDir, rec);
@@ -284,6 +290,7 @@ export class LoopEngine {
       return;
     }
     // approve
+    this.gateNote.delete(runId); // 批准后不再注入旧打回意见
     if (rec.currentState === "GATE_MR") await this.#approveMr(runDir, rec); // 契约 31：推送/建 PR/批准即合并（人工与策略自动共用路径）
     rec.gateSinceTs = undefined;
     rec.currentState = gate.approveTo;
@@ -590,6 +597,7 @@ export class LoopEngine {
       if (result.ok) {
         this.lastSum.set(runId, result.summary);
         this.machineFail.delete(runId); // 机器校验缺陷已被修正（或状态已推进），不再注入后续指令
+        this.gateNote.delete(runId); // 打回意见已随重做态注入并消费，不再重复注入
         if (result.usage) {
           // 日常手感#4：全程用量聚合（IMPLEMENT 多任务已在 #runWorkState 合并；此处按状态累加）
           const u = this.runUsage.get(runId) ?? { input: 0, output: 0 };
@@ -998,6 +1006,7 @@ export class LoopEngine {
       recent.length ? `# 近期会话背景（滚动摘要，参考）\n${recent.join("\n")}` : "",
       steering ? `# 用户新指示（steering）\n${steering}` : "",
       machineFail ? `# 上一步机器校验失败（必须修正）：${machineFail}` : "",
+      this.gateNote.get(runId) ? `# 门禁打回意见（上一轮门禁打回，必须逐条落实）\n${this.gateNote.get(runId)}` : "",
       state === "REPRODUCE" && isStackTrace(request) ? "# 原始报错即复现目标（契约 39）：需求原话里的堆栈就是要复现的错——先原样跑出它（命令/步骤常在报错上文），再进入根因分析" : "",
       state === "CLARIFY" && (this.deps.config.clarifyMode ?? "grill") === "batch" ? "# 澄清模式：batch——一次性列齐全部澄清问题（每行 ❓ ≤5 个），不要逐轮追问" : "",
       state === "CRITIC" && existsSync(join(runDir, "requirements.md")) ? "# 评审基准：运行目录 requirements.md（逐条对照其功能需求与验收标准；它已被用户确认，优先于需求原话）" : "",

@@ -49,13 +49,14 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi install <source> | uninstall <名称>（别名 remove）| list | update [名称]
 
 TUI 内（单输入框，相位决定语义）：
-  直接描述需求                → 自动路由 feature/bugfix/research/prd/ops（模型判断，启发式兜底）
+  直接描述需求                → 自动路由 feature/bugfix/research/prd/ops/prototype（模型判断，启发式兜底）
   0 <问题>                    → 直答：不建 run、不落文档、会话只读（read/grep/find/ls）
-  1|2|3|4|5 <需求>            → 强制路径（零路由延迟）：1 feature · 2 bugfix · 3 research · 4 prd · 5 ops
+  1|2|3|4|5|6 <需求>          → 强制路径（零路由延迟）：1 feature · 2 bugfix · 3 research · 4 prd · 5 ops · 6 prototype
                                 ops = 运维直通：合并 PR/分支、清理分支/worktree 在主仓直接执行，不建 worktree/分支/PR
+                                prototype = 原型先行：设计系统 + 静态原型页（HTML，浏览器可开），人审后作为后续实施的视觉契约
   直答后的问句形追问          → 粘性续答，不重路由
   运行中直接打字              → steering 插话（路由中输入入队不丢字）
-  运行/门禁期 1-5 <需求>      → 入队（当前 run 结束后自动接续，不再自动搁置旧 run）
+  运行/门禁期 1-6 <需求>      → 入队（当前 run 结束后自动接续，不再自动搁置旧 run）
   /genpi-queue                → 查看队列 · /genpi-queue drop <序号> 移除
   ⏸ 门禁：a 批准 · c <意见> 打回 · r 终止 · s 搁置稍后 · p 预览
                                 GATE_MR 批准 = 推送 → 建 PR → 自动合并（rebase）→ 清理 worktree 与本地/远端分支

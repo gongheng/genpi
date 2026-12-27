@@ -40,7 +40,7 @@ export function parseUsage(u: string | undefined): { input: number; output: numb
   };
 }
 
-const GATE_ORDER = ["GATE_REQ", "GATE_DESIGN", "GATE_MR", "GATE_PRD"]; // 契约 41：需求确认门入列
+const GATE_ORDER = ["GATE_REQ", "GATE_DESIGN", "GATE_MR", "GATE_PRD", "GATE_PROTOTYPE"]; // 契约 41：需求确认门入列
 
 /** 台账聚合（纯函数）：histories 按 runId 索引，缺失（历史被清/损坏）按空处理——统计永不因个别 run 损坏而失败。 */
 export function computeStats(runs: RunRecord[], histories: Record<string, PhaseHistoryEntry[]>): StatsReport {

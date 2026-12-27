@@ -111,7 +111,7 @@ export function routeUserInput(
   const text = input.trim();
   if (!text) return { target: "ignore" };
   if (phase === "awaiting-answer") return { target: "answer" };
-  // 契约 33：运行/门禁期带路径前缀（1-5）的输入 = 明确的新工作需求 → 入队（run 结束后自动接续）——
+  // 契约 33：运行/门禁期带路径前缀（1-6）的输入 = 明确的新工作需求 → 入队（run 结束后自动接续）——
   // 前缀语义优先（同 splitRoutingBuffer「前缀是用户明确意志」原则），不再被当 steering 文本或门禁提示吞掉；
   // 0 前缀（直答）不在此列：运行期并发投递 pi 会话不安全，维持 steering 现状
   const prefixPath = parsePrefix(text).path;
@@ -286,7 +286,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   }
   function refreshFooter(): void {
     // 交互 P2 微文案：相位决定打字语义——footer 常驻提示「此刻打字会发生什么」（run=插话/1-5 入队）
-    const hint = phase === "run" ? " · 打字=插话（1-5 入队）" : "";
+    const hint = phase === "run" ? " · 打字=插话（1-6 入队）" : "";
     const queue = queueCount > 0 ? ` · 队列 ${queueCount}` : "";
     status(`${currentPath} · ${footerState}${footerBudget ? ` · ${footerBudget}` : ""}${queue}${hint}`);
   }
@@ -576,7 +576,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     })();
   }
 
-  /** 契约 33：运行/门禁期前缀输入（1-5）入队——不再路由（前缀即路径），run 结束后自动接续。 */
+  /** 契约 33：运行/门禁期前缀输入（1-6）入队——不再路由（前缀即路径），run 结束后自动接续。 */
   async function enqueueQueuedRequest(text: string): Promise<void> {
     try {
       const p = parsePrefix(text);
@@ -616,7 +616,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     if (cmd.op === "list") {
       const items = await runQueue.list();
       if (items.length === 0) {
-        say("📥 队列为空（run 进行中的新工作需求会入队：运行/门禁期输入 `1-5 <需求>`）");
+        say("📥 队列为空（run 进行中的新工作需求会入队：运行/门禁期输入 `1-6 <需求>`）");
         return;
       }
       say(`📥 队列 ${items.length} 个待办（run 结束后按序自动开始）：\n` + items.map((it, i) => `  ${i + 1}. [${it.route.path}] ${it.route.title ?? cutBoundary(it.text, 30)}`).join("\n") + "\n移除：/genpi-queue drop <序号>");

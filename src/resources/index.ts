@@ -21,6 +21,8 @@ const STATE_RESOURCES: Partial<Record<StateId, string[]>> = {
   PRD: ["prd.md"],
   DEBUG: ["debug.md"],
   EXECUTE: ["ops.md"],
+  DESIGN_SYSTEM: ["design-system.md"],
+  PROTOTYPE: ["prototype.md"],
 };
 
 function resolveResourceDir(): string {

@@ -43,6 +43,8 @@ const T2_EN = /\bauth(entication|orization|n)?\b|\bencrypt(ion)?\b|\bmigrat(e|io
  *  含业务逻辑的升级（认证/迁移/公共契约）由 T2 优先拦住——存疑就高不被 chore 放宽。 */
 const CHORE_ZH = /升级.{0,8}(依赖|SDK|包|npm|pi\b)|(依赖|SDK|npm|包).{0,6}(升级|更新)|锁步|回滚/i;
 const CHORE_EN = /\bbump[-_ ]?\w*|\bdependency\s*(bump|upgrade)\b|\bupgrade\s+(the\s+)?dep(s|endencies|endency|s|endenc|endenc\w*)\b|\bupgrade\s+(the\s+)?(npm\s+)?packages?\b|\brevert\b/i;
+const PROTOTYPE_ZH = /原型|mockup|线框|wireframe/i;
+const PROTOTYPE_EN = /\bprototype\b|\bmockup\b|\bwireframe\b/i;
 const WAIVE_ZH = /验收标准|验收命令|复现步骤|复现命令|无需澄清|不用问/i;
 const WAIVE_EN = /acceptance\s+(criteria|command|commands)|repro(duction)?\s+(steps?|command|commands)|no\s+clarification/i;
 const CHAT_ZH = /^(你好|您好|在吗|谢谢|多谢|感谢|好的|嗯+|再见|拜拜|辛苦了)[!！。.~～\s]*$/i;
@@ -116,6 +118,10 @@ export function softPath(request: string): { path: Exclude<RouteResult["path"], 
   if (gated(OPS_VERB_ZH, OPS_VERB_EN, request) && gated(OPS_OBJ_ZH, OPS_OBJ_EN, request) && !OPS_QUESTION.test(request.trim())) {
     return { path: "ops", reason: "命中运维类关键词（合并/清理分支·worktree·PR）" };
   }
+  // 强实现动词负向守卫：「实现这个原型」是 feature 不是 prototype——soft 层的关键词劣于交付动词证据
+  if (gated(PROTOTYPE_ZH, PROTOTYPE_EN, request) && !/(实现|开发|编码|写代码|做成真实|真正实现)/.test(request)) {
+    return { path: "prototype", reason: "命中原型类关键词（原型先行，v0.5）" };
+  }
   return { path: "feature", reason: "默认：新功能/改动" };
 }
 
@@ -126,12 +132,12 @@ export function heuristicRoute(request: string): RouteResult {
   return { path, tier, waive, title, reason, by: "heuristic" };
 }
 
-/** 前缀强制：'0 xxx'→chat（确定性直答出口，T27）'1 xxx'→feature '2 xxx'→bugfix '3 xxx'→research '4 xxx'→prd '5 xxx'→ops（契约 30）。 */
+/** 前缀强制：'0 xxx'→chat（确定性直答出口，T27）'1 xxx'→feature '2 xxx'→bugfix '3 xxx'→research '4 xxx'→prd '5 xxx'→ops（契约 30）'6 xxx'→prototype（原型先行，v0.5）。 */
 export function parsePrefix(request: string): { path?: PathId | "chat"; text: string } {
-  const m = /^([0-5])\s+(.+)$/s.exec(request.trim());
+  const m = /^([0-6])\s+(.+)$/s.exec(request.trim());
   if (!m) return { text: request };
-  if (m[1] === "0") return { path: "chat", text: m[2].trim() }; // 0=直答：前缀优先于一切判定（与 1-5 同心智）
-  const path = (["feature", "bugfix", "research", "prd", "ops"] as const)[Number(m[1]) - 1];
+  if (m[1] === "0") return { path: "chat", text: m[2].trim() }; // 0=直答：前缀优先于一切判定（与 1-6 同心智）
+  const path = (["feature", "bugfix", "research", "prd", "ops", "prototype"] as const)[Number(m[1]) - 1];
   return { path, text: m[2].trim() };
 }
 
@@ -180,10 +186,11 @@ export function maxTier(a: Tier, b: Tier): Tier {
 export function buildRouterPrompt(request: string, lastRunRequest?: string): string {
   const hasLastRun = lastRunRequest !== undefined;
   return [
-    "把下面的用户请求分类为六选一，只依据请求文本判断：",
+    "把下面的用户请求分类为七选一，只依据请求文本判断：",
     "chat=问候/致谢/闲聊；或只读问答——解释代码、说明原因、概念/用法/安装等，只需直接回答，不改代码、不产出文档（回答前需要读几个文件也算 chat）。",
     "feature=做新功能或改动代码；bugfix=要你修复问题/报错/异常（是要你修，不是问为什么）。",
     "ops=运维直通：合并 PR/分支、清理或删除分支/worktree 这类 git 运维动作（不改代码、不产出文档，在主仓直接执行）；边界：「把两个函数合并」「删掉一个字段」是改代码（feature），「为什么合并要建分支」是问答（chat）。",
+    "prototype=原型先行：产出静态原型页与设计系统（HTML 预览，人审后再实施）——只委原型/预览/设计系统是 prototype；真实现功能/改生产代码是 feature。",
     "research=需要系统性调研并产出结论文档（方案建议/选型/可行性），或答案在仓库之外需联网查证（价格/市售/最新版本/他人项目）；prd=只产出需求文档。",
     "判定原则：问答拿不准 chat 还是 research 时选 chat——只读会话答不了会自动提示升级为工作循环，代价很低；但带明确交付动词（加/改/修/实现/重构/写份）且无调研词（调研/对比/选型/方案）的请求必须进 feature/bugfix。",
     "同时判断（仅 feature 需要，其余路径 tier 照填 t1）：",
@@ -200,8 +207,8 @@ export function buildRouterPrompt(request: string, lastRunRequest?: string): str
     // 结构化输出（v0.4）：结果经 classify 工具提交（schema 枚举约束 path/tier，非法值在参数校验层即被拒）；
     // 字段定义保留五行/六行文本形态——它同时是工具 schema 的语义说明与提示词契约的测试面（router.test ㉓/㉔）。
     hasLastRun
-      ? "判定完成后调用 classify 工具提交结果，字段与以下六行定义一致，不要输出其他内容：\npath: feature|bugfix|research|prd|ops|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nfollowup: yes|no\nreason: 不超过15字的理由"
-      : "判定完成后调用 classify 工具提交结果，字段与以下五行定义一致，不要输出其他内容：\npath: feature|bugfix|research|prd|ops|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nreason: 不超过15字的理由",
+      ? "判定完成后调用 classify 工具提交结果，字段与以下六行定义一致，不要输出其他内容：\npath: feature|bugfix|research|prd|ops|prototype|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nfollowup: yes|no\nreason: 不超过15字的理由"
+      : "判定完成后调用 classify 工具提交结果，字段与以下五行定义一致，不要输出其他内容：\npath: feature|bugfix|research|prd|ops|prototype|chat\ntier: t0|t1|t2\nwaive: yes|no\ntitle: 短语\nreason: 不超过15字的理由",
   ].join("\n");
 }
 
@@ -215,7 +222,7 @@ interface ClassifyPayload {
   reason?: string;
 }
 
-const PATHS_LITERAL = ["feature", "bugfix", "research", "prd", "ops", "chat"] as const;
+const PATHS_LITERAL = ["feature", "bugfix", "research", "prd", "ops", "prototype", "chat"] as const;
 
 /** 路由文本兑底解析（classify 工具未被捕荘6时消费）：模型输出五行/六行文本 → 正则逐行抽。不可解析抛错由上层兜底启发式。 */
 function parseRouteText(text: string, request: string, hasLastRun: boolean): RouteResult {
@@ -320,8 +327,8 @@ export async function routeRequest(
     r = heuristicRoute(text);
     if (opts.lastRun && isFollowUpShaped(text)) r = { ...r, followUp: true }; // 兜底：有上轮 + 指代词命中才承接
   }
-  if (opts.allowCodePaths === false && r.path !== "research" && r.path !== "prd" && r.path !== "chat") {
-    return { path: "research", tier: "t1", waive: false, title: r.title, reason: "当前目录无 git，仅调研/PRD 路径可用（feature/bugfix 需隔离分支，ops 需 git 仓库）", by: "heuristic", text };
+  if (opts.allowCodePaths === false && r.path !== "research" && r.path !== "prd" && r.path !== "chat" && r.path !== "prototype") {
+    return { path: "research", tier: "t1", waive: false, title: r.title, reason: "当前目录无 git，仅调研/PRD/原型路径可用（feature/bugfix 需隔离分支，ops 需 git 仓库）", by: "heuristic", text };
   }
   return { ...r, title: r.title || polishTitle(text), text }; // 分类器丢 title→本地修饰兑底（不信任空标题）
 }

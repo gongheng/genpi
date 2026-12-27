@@ -2,6 +2,7 @@
 // currentState 漂出链外的 run 由 drive 转 stopped 落 chain_miss，不再静默回卷 chain[0] 整链重跑
 import { describe, expect, it } from "vitest";
 import { chainFor, gateAutoReason, isValidState, PATHS, roleFor } from "../src/engine/paths";
+import type { StateId } from "../src/types";
 
 describe("isValidState（防链漂移）", () => {
   it("① t1 全链成员 / 门禁态 / DEBUG 修复态均合法", () => {
@@ -89,5 +90,30 @@ describe("GATE_REQ 需求确认门（契约 41）", () => {
     expect(isValidState(PATHS.feature, "t1", "GATE_REQ")).toBe(true);
     expect(gateAutoReason("GATE_REQ", { req: "never" }, "t1")).toBe("gates.req=never");
     expect(gateAutoReason("GATE_REQ", {}, "t1")).toBeNull(); // 缺省人工（需求环节要严格）
+  });
+});
+
+describe("prototype 原型先行路径（v0.5）", () => {
+  it("链：DESIGN_SYSTEM→PROTOTYPE→GATE_PROTOTYPE→ARCHIVE；无 worktree、无 CLARIFY、无 tier 变体", () => {
+    const chain = chainFor(PATHS.prototype, undefined);
+    expect(chain).toEqual(["INIT", "DESIGN_SYSTEM", "PROTOTYPE", "GATE_PROTOTYPE", "ARCHIVE", "DONE"]);
+    expect(PATHS.prototype.needsWorktree).toBe(false);
+    expect(chain.includes("CLARIFY")).toBe(false); // 原型即澄清媒介
+    expect(isValidState(PATHS.prototype, undefined, "GATE_PROTOTYPE")).toBe(true);
+    expect(isValidState(PATHS.prototype, undefined, "EXECUTE" as StateId)).toBe(false); // 其它路径的状态不在本链（cast 表意：引擎侧非法态来自台账漂移）
+  });
+
+  it("门禁：人审原型（a→ARCHIVE / c→PROTOTYPE）；artifact 为入口页；无自动批准策略（缺省人工）", () => {
+    const gate = PATHS.prototype.gates.GATE_PROTOTYPE;
+    expect(gate?.artifact).toBe("prototype/index.html");
+    expect(gate?.approveTo).toBe("ARCHIVE");
+    expect(gate?.requestChangesTo).toBe("PROTOTYPE");
+    expect(gateAutoReason("GATE_PROTOTYPE", {}, undefined)).toBeNull();
+    expect(gateAutoReason("GATE_PROTOTYPE", { mr: "never", prd: "never", req: "never" }, undefined)).toBeNull(); // 现有策略键不影响原型门
+  });
+
+  it("角色：DESIGN_SYSTEM=designer · PROTOTYPE=implementer", () => {
+    expect(roleFor("DESIGN_SYSTEM")).toBe("designer");
+    expect(roleFor("PROTOTYPE")).toBe("implementer");
   });
 });

@@ -3,7 +3,7 @@ import type { GatesConfig } from "../config";
 import type { CriticVerdict, PathId, StateId, StepRole, Tier } from "../types";
 
 export interface GateDef {
-  artifact: "requirements.md" | "design.md" | "conclusion.md" | "prd.md" | "mr";
+  artifact: "requirements.md" | "design.md" | "conclusion.md" | "prd.md" | "prototype/index.html" | "mr";
   approveTo: StateId;
   requestChangesTo: StateId;
 }
@@ -69,16 +69,29 @@ export const PATHS: Record<PathId, PathDef> = {
     states: ["INIT", "CLARIFY", "EXECUTE", "DONE"],
     gates: {},
   },
+  prototype: {
+    id: "prototype",
+    needsWorktree: false,
+    // 原型先行（v0.5）：全新项目先有可看的原型，人审确认后作为后续 feature 实施的视觉契约。
+    // 无 CLARIFY（原型即澄清媒介，想法直接进设计）、无 worktree/MR（静态页落运行目录，不入库）、
+    // 无 VERIFY（不跑业务验证——交付前检查清单由 DESIGN_SYSTEM 反模式节与 REVIEW 侧消费）。
+    // 产物落 .genpi/runs/<runId>/：design-system.md + prototype/index.html（台账永久保留，后续 run 承接引用）
+    states: ["INIT", "DESIGN_SYSTEM", "PROTOTYPE", "GATE_PROTOTYPE", "ARCHIVE", "DONE"],
+    gates: {
+      // 人审原型：a 批准（归档，原型即交付）/ c 打回重做（携修改意见）/ p 预览入口页
+      GATE_PROTOTYPE: { artifact: "prototype/index.html", approveTo: "ARCHIVE", requestChangesTo: "PROTOTYPE" },
+    },
+  },
 };
 
 /** 状态 → 模型角色（契约 16 扩展·节点角色化，纯函数测试面）：未列出的状态回落全局默认（会话当前模型）。
  *  各司其职的第一层：CLARIFY/DESIGN/PLAN 用轻模型、IMPLEMENT 用强编码模型、REVIEW/CRITIC 用异构审查模型——
  *  实现与审查不同源，制衡才真有效（config.models 按角色配置，见 step-runner 选型链）。 */
 export function roleFor(state: StateId): StepRole | undefined {
-  if (state === "IMPLEMENT" || state === "FIX") return "implementer";
+  if (state === "IMPLEMENT" || state === "FIX" || state === "PROTOTYPE") return "implementer";
   if (state === "REVIEW" || state === "CRITIC") return "reviewer";
   if (state === "CLARIFY") return "clarifier";
-  if (state === "DESIGN") return "designer";
+  if (state === "DESIGN" || state === "DESIGN_SYSTEM") return "designer";
   if (state === "PLAN") return "planner";
   if (state === "VERIFY") return "verifier";
   return undefined;

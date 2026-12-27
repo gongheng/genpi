@@ -232,12 +232,13 @@ describe("router", () => {
     // 模型分支：ops 透传（title/waive/tier 照旧）
     const m = await routeRequest("把 PR #3 合进去", async () => ({ path: "ops", tier: "t1" as const, waive: true, title: "合并 PR #3", reason: "运维动作", by: "model" as const }));
     expect(m).toMatchObject({ path: "ops", by: "model", title: "合并 PR #3", waive: true });
-    // 提示词契约：六选一 + ops 定义与边界；输出行含 ops；五行/六行不受影响
+    // 提示词契约：七选一（含 prototype）+ ops 定义与边界；输出行含 ops；五行/六行不受影响
     const pr = buildRouterPrompt("合并 PR #2");
-    expect(pr).toContain("六选一");
+    expect(pr).toContain("七选一");
+    expect(pr).toContain("prototype=原型先行");
     expect(pr).toContain("ops=运维直通");
     expect(pr).toContain("把两个函数合并");
-    expect(pr).toContain("path: feature|bugfix|research|prd|ops|chat");
+    expect(pr).toContain("path: feature|bugfix|research|prd|ops|prototype|chat");
     expect(pr).toContain("五行");
     expect(pr).not.toContain("followup");
     expect(buildRouterPrompt("接着上面做", "调研登录方案")).toContain("六行");
@@ -300,5 +301,25 @@ describe("启发式分层 + 语言门（v0.4 校准闭环前置）", () => {
     const h = await routeRequest("随便一句话", async () => { throw new Error("模型不可用"); });
     expect(h.by).toBe("heuristic"); // 兜底分支本身就是 soft 层产物，无分歧
     expect(h.conflictWith).toBeUndefined();
+  });
+});
+
+describe("prototype 原型先行路由（v0.5）", () => {
+  it("㉛ 软关键词：中文/英文命中 prototype；不误伤真正实现与修复请求", () => {
+    expect(heuristicRoute("给这个 SaaS 做个登录页原型").path).toBe("prototype");
+    expect(heuristicRoute("先出个原型看看交互").path).toBe("prototype");
+    expect(heuristicRoute("build a quick prototype for the checkout flow").path).toBe("prototype");
+    expect(heuristicRoute("为落地页画个 wireframe").path).toBe("prototype");
+    expect(heuristicRoute("实现这个原型对应的真实功能").path).toBe("feature"); // 实现意图不误入原型
+    expect(heuristicRoute("修一下原型页的报错").path).toBe("bugfix"); // 修复类优先
+    expect(heuristicRoute("调研一下原型工具选型").path).toBe("research"); // 调研类优先
+  });
+
+  it("㉜ 前缀 6 强制 prototype 并剥离；无 git 目录不降级（原型不依赖隔离分支）", async () => {
+    expect(parsePrefix("6 给跨境商城做个原型")).toEqual({ path: "prototype", text: "给跨境商城做个原型" });
+    const p = await routeRequest("6 给跨境商城做个原型", async () => ({ path: "feature", tier: "t1" as const, waive: false, title: "x", reason: "模型说", by: "model" as const }));
+    expect(p).toMatchObject({ path: "prototype", by: "prefix" });
+    const nogit = await routeRequest("给跨境商城做个原型", async () => ({ path: "prototype", tier: "t1" as const, waive: false, title: "x", reason: "模型说", by: "model" as const }), { allowCodePaths: false });
+    expect(nogit.path).toBe("prototype"); // 无 git 可用：原型产物落运行目录，不建分支
   });
 });

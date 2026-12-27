@@ -2004,3 +2004,45 @@ describe("结果协议落史（v0.4 结构化输出）", () => {
     expect(protocols).toContain("step_ok:yaml"); // IMPLEMENT
   });
 });
+
+describe("prototype 原型先行路径（v0.5）", () => {
+  it("⑬ 全流转：DESIGN_SYSTEM 节校验→PROTOTYPE 写页→GATE_PROTOTYPE 批准归档；产物落运行目录", async () => {
+    const w = makeWorld((spec, n) => {
+      if (spec.state === "DESIGN_SYSTEM") {
+        const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+        writeFileSync(join(runDir, "design-system.md"), "# 设计系统\n## 风格与模式\n极简\n## 配色\n#FF0000\n## 字体\nInter\n## 页面结构\n登录/列表\n## 反模式\n禁 emoji 图标\n");
+        return { result: ok(["design-system.md"]) };
+      }
+      if (spec.state === "PROTOTYPE") {
+        if (n === 1) {
+          // 第一次漏写入口页（模型忘报）→ step ok 但 artifacts 校验放行（PROTOTYPE 无节校验）；
+          // 真正的产物存在性校验在 step-runner（fake 绕过）——此处验证打回后重做
+          return { result: { ...fail, summary: "首页缺导航" } };
+        }
+        const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+        mkdirSync(join(runDir, "prototype"), { recursive: true });
+        writeFileSync(join(runDir, "prototype", "index.html"), "<html><body>首页</body></html>");
+        writeFileSync(join(runDir, "prototype", "login.html"), "<html><body>登录</body></html>");
+        return { result: ok(["prototype/index.html", "prototype/login.html"]) };
+      }
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("prototype", "给定时发布 SaaS 做个原型");
+    expect(w.events.at(-1)?.type).toBe("gate_opened");
+    expect((w.events.at(-1) as { gate: string }).gate).toBe("GATE_PROTOTYPE");
+    // 打回 → 意见注入重做指令（gateNote 全路径修复）
+    const callsBefore = w.runner.calls.length;
+    await new LoopEngine(w.deps).decide(runId, { kind: "request_changes", note: "首页改成深色主题，登录页加 OAuth 按钮" });
+    const redo = w.runner.calls[callsBefore];
+    expect(redo.instruction).toContain("门禁打回意见");
+    expect(redo.instruction).toContain("首页改成深色主题");
+    // 批准 → 归档 done（无 MR/推送/清理——原型不走 #approveMr）
+    expect(w.pushCalls).toHaveLength(0);
+    expect(w.mergeCalls).toHaveLength(0);
+    await new LoopEngine(w.deps).decide(runId, { kind: "approve" });
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+    const entered = w.events.filter((e) => e.type === "state_entered").map((e) => (e as { state: string }).state);
+    expect(entered).toEqual(["INIT", "DESIGN_SYSTEM", "PROTOTYPE", "PROTOTYPE", "GATE_PROTOTYPE", "PROTOTYPE", "GATE_PROTOTYPE", "ARCHIVE"]); // DONE 不 emit state_entered；首次 PROTOTYPE 失败 → budget 重试同态
+  });
+});

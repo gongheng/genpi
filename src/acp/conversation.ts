@@ -378,7 +378,7 @@ export class Conversation {
       agentDir: this.deps.agentDir,
       // 升级工具被执行（交互v3 α）：只读会话答不了 → 提示用户以前缀发起工作循环；不直接开跑（与 TUI 同文）
       onUpgrade: (p) =>
-        this.say(`⚙ 只读会话无法完成「${p.title}」（${p.reason}）——需要升级为工作循环。\n   回复「1 ${p.title}」等前缀指令即开跑（1 feature / 2 bugfix / 3 research / 4 prd），本对话背景自动带入。`),
+        this.say(`⚙ 只读会话无法完成「${p.title}」（${p.reason}）——需要升级为工作循环。\n   回复「1 ${p.title}」等前缀指令即开跑（1 feature / 2 bugfix / 3 research / 4 prd / 5 ops / 6 prototype），本对话背景自动带入。`),
     });
     if (primary && turn.cancelled) {
       // 建会话窗口内被 session/cancel（路由期记账）：不开始回答，不建立粘性

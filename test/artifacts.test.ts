@@ -92,7 +92,7 @@ describe("artifacts.missingSections", () => {
   });
 
   it("⑧ 状态映射：仅产物状态有文件；缺陷文案含文件名与缺失节（三处同措辞的源）", () => {
-    expect(Object.keys(ARTIFACT_FILE).sort()).toEqual(["CLARIFY", "CRITIC", "DESIGN", "PRD", "RESEARCH"]); // 契约 35/41：CRITIC→critic.md · CLARIFY→requirements.md
+    expect(Object.keys(ARTIFACT_FILE).sort()).toEqual(["CLARIFY", "CRITIC", "DESIGN", "DESIGN_SYSTEM", "PRD", "RESEARCH"]); // 契约 35/41：CRITIC→critic.md · CLARIFY→requirements.md · 原型先行：DESIGN_SYSTEM→design-system.md
     expect(ARTIFACT_FILE.PLAN).toBeUndefined(); // tasks.md 归契约 25
   });
 });
@@ -147,5 +147,16 @@ describe("requirements.md 节契约（契约 41）", () => {
     expect(missingSections("requirements.md", full)).toEqual([]);
     expect(missingSections("requirements.md", "# 需求\n## 背景与目标\nx\n## 范围内\n")).toContain("范围外");
     expect(ARTIFACT_FILE.CLARIFY).toBe("requirements.md");
+  });
+});
+
+describe("design-system.md 节契约（原型先行 v0.5）", () => {
+  it("五必需节：风格与模式/配色/字体/页面结构/反模式；短名与编号变体通过，自拟节名不放行", () => {
+    const full = "# 设计系统\n## 风格与模式\n极简\n## 配色\n#FF0000\n## 字体\nInter\n## 页面结构\n登录/列表\n## 反模式\n禁 emoji 图标\n";
+    expect(missingSections("design-system.md", full)).toEqual([]);
+    expect(missingSections("design-system.md", "# 设计系统\n## 风格\nx\n## 配色\ny\n## 字体配对\nz\n## 页面清单\na\n## 避免\nb\n")).toEqual([]);
+    expect(missingSections("design-system.md", "# 设计系统\n## 风格与模式\nx\n## 配色\ny\n")).toContain("字体");
+    expect(missingSections("design-system.md", "# 设计系统\n## 方案对比\nx\n")).toHaveLength(5); // 自拟节名全不计数
+    expect(ARTIFACT_FILE.DESIGN_SYSTEM).toBe("design-system.md");
   });
 });

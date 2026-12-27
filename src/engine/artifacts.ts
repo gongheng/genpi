@@ -20,7 +20,7 @@ interface RequiredSection {
   readonly label: string;
 }
 
-export type ArtifactFile = "requirements.md" | "design.md" | "conclusion.md" | "prd.md" | "critic.md";
+export type ArtifactFile = "requirements.md" | "design.md" | "conclusion.md" | "prd.md" | "critic.md" | "design-system.md";
 
 /** 状态 → 产物文档 */
 export const ARTIFACT_FILE: Partial<Record<StateId, ArtifactFile>> = {
@@ -29,6 +29,7 @@ export const ARTIFACT_FILE: Partial<Record<StateId, ArtifactFile>> = {
   CRITIC: "critic.md",
   RESEARCH: "conclusion.md",
   PRD: "prd.md",
+  DESIGN_SYSTEM: "design-system.md",
 };
 
 /** 各文档必需节（design.md 的 T2 附加节见 T2_DESIGN_SECTION；按复杂度伸缩：T0 短链不经 DESIGN，T1 三节即可） */
@@ -61,6 +62,13 @@ const SECTIONS: Record<ArtifactFile, RequiredSection[]> = {
     { names: ["验收标准", "验收"], label: "验收标准" },
     { names: ["非目标"], label: "非目标" },
     { names: ["优先级与分期", "优先级", "分期"], label: "优先级与分期" },
+  ],
+  "design-system.md": [
+    { names: ["风格与模式", "风格", "模式"], label: "风格与模式" },
+    { names: ["配色"], label: "配色" },
+    { names: ["字体", "字体配对"], label: "字体" },
+    { names: ["页面结构", "页面清单"], label: "页面结构" },
+    { names: ["反模式", "避免"], label: "反模式" },
   ],
 };
 
