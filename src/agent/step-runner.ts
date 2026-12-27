@@ -13,6 +13,13 @@ export interface SessionLike {
   getLastAssistantText(): string;
   dispose(): void;
   abort?(): void;
+  /** 是否正在流式（SDK AgentSession 公开 getter 的形状；fake 会话可省略 = 不支持回合内插话，trySteer 恒 false） */
+  readonly isStreaming?: boolean;
+  /** 回合内插话（SDK deliverAs:"steer"：当前工具批次结束后、下次 LLM 调用前投递，同一回合内生效）。
+   *  仅流式期调用安全——非流式会开新回合，调用方必须先读 isStreaming。 */
+  sendUserMessage?(text: string, options?: { deliverAs?: "steer" | "followUp" }): Promise<void>;
+  /** 清空排队中的 steering/followUp（孤儿回合清场用；fake 可省略） */
+  clearQueue?(): { steering: string[]; followUp: string[] };
   readonly id?: string;
   /** pi 会话 id（审计索引：转录文件 <ts>_<sessionId>.jsonl）——SDK AgentSession 经 sessionManager.getSessionId() 暴露；fake 会话可省略 */
   getSessionId?(): string;
@@ -172,6 +179,14 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
       aborting = true;
       active.abort?.();
     },
+    /** 回合内直注（交互升级）：仅活跃步流式期注入；其余情形 false 交引擎落边界队列（契约 13 兜底）。
+     *  非流式期调 sendUserMessage 会误开新回合——isStreaming 是唯一的闸门，必须先查后发。 */
+    trySteer(text: string): boolean {
+      const session = active;
+      if (!session?.isStreaming || !session.sendUserMessage) return false;
+      void session.sendUserMessage(text, { deliverAs: "steer" }).catch(() => {}); // 投递失败不致命：边界队列仍有兜底
+      return true;
+    },
     async run(spec: StepSpec, onEvent: (e: StepEvent) => void): Promise<StepResult> {
       aborting = false;
       const factory = testFactory ?? ownFactory;
@@ -195,6 +210,14 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
         }
       }
       active = session;
+      // 竞态自愈：trySteer 的 isStreaming 检查与 prompt 收尾之间的微秒窗口若误触发孤儿回合
+      //（sendUserMessage 非流式路径会开新回合），共享会话（sessionKey）的下一步 prompt() 将撞
+      // "Agent is already processing"。入口检测到残留流式即清场：清队 + abort + 有界等待归零。
+      if (session.isStreaming) {
+        session.clearQueue?.();
+        session.abort?.();
+        for (let i = 0; session.isStreaming && i < 20; i++) await new Promise((r) => setTimeout(r, 100));
+      }
       // 真实 bash 执行记录（机器证据源，契约 4）+ token 用量聚合（T38/D6：message_end.assistant.usage）
       const toolCalls = new Map<string, { command?: string; exitCode?: number; outputTail?: string }>();
       let usageIn = 0;
@@ -516,7 +539,10 @@ function yamlScalar(v: string): string {
   return s.replace(/\s+#.*$/, "").trim();
 }
 
-/** 解析末尾 yaml 结果块（受限子集手写解析，避免引入 yaml 依赖）。 */
+/** 解析末尾 yaml 结果块（受限子集手写解析，避免引入 yaml 依赖）。
+ *  块标量（DEBUG 回归 ⑳）：`command:` / `outputTail:` 值为 `|`/`|-`/`|+`/`>`/`>-`/`>+` 时，收集缩进深于 key 的
+ *  后续行——按最小公共缩进去壳，literal 按行连接、folded 段内换行折叠为空格；否则指示符本身会被当成命令字面量，
+ *  被 masksExitCode 的 `|` 分支误判恒真式（20261227-1414 升级 run VERIFY 假失败→14min debug 实测）。 */
 export function parseResult(text: string): StepResult {
   const blocks = [...text.matchAll(/```yaml\r?\n([\s\S]*?)```/g)];
   if (blocks.length === 0) {
@@ -527,9 +553,45 @@ export function parseResult(text: string): StepResult {
   const result: StepResult = { ok: false, summary: "", artifacts: [], evidence: [] };
   let inEvidence = false;
   let cur: { command?: string; exitCode?: number; outputTail?: string } | null = null;
+  let block: { field: "command" | "outputTail"; folded: boolean; keyIndent: number; lines: string[] } | null = null;
+  const finishBlock = () => {
+    if (!block || !cur) {
+      block = null;
+      return;
+    }
+    const { field, folded, lines: collected } = block;
+    block = null;
+    const nonEmpty = collected.filter((l) => l.trim() !== "");
+    if (nonEmpty.length === 0) {
+      cur[field] = "";
+      return;
+    }
+    const minIndent = Math.min(...nonEmpty.map((l) => l.length - l.trimStart().length));
+    const stripped = collected.map((l) => (l.trim() === "" ? "" : l.slice(minIndent)));
+    while (stripped.length > 0 && stripped[0] === "") stripped.shift(); // clip：块内容前的空行丢弃
+    while (stripped.length > 0 && stripped.at(-1) === "") stripped.pop(); // clip：块尾空行丢弃
+    cur[field] = folded
+      ? stripped
+          .join("\n")
+          .split(/\n{2,}/)
+          .map((p) => p.replace(/\n/g, " "))
+          .join("\n") // folded：段内换行→空格，空行保留为段界
+      : stripped.join("\n");
+  };
   for (const raw of lines) {
     const line = raw.replace(/\r$/, "");
     const m = (re: RegExp) => line.match(re);
+    if (block) {
+      if (line.trim() === "") {
+        block.lines.push("");
+        continue;
+      }
+      if (line.length - line.trimStart().length > block.keyIndent) {
+        block.lines.push(line);
+        continue;
+      }
+      finishBlock(); // 缩进回落 = 块结束，本行（exitCode/下一项）落回常规解析
+    }
     if (m(/^ok:\s*(\S+)/)) {
       result.ok = m(/^ok:\s*(\S+)/)![1].startsWith("true");
       inEvidence = false;
@@ -546,14 +608,28 @@ export function parseResult(text: string): StepResult {
     } else if (m(/^evidence:\s*$/)) {
       inEvidence = true;
     } else if (inEvidence && m(/^\s*-\s+command:\s*(.*)$/)) {
+      const v = m(/^\s*-\s+command:\s*(.*)$/)![1];
+      const indicator = v.match(/^([|>][+-]?)\s*$/);
       if (cur) result.evidence.push(cur as { command: string; exitCode: number; outputTail: string });
-      cur = { command: yamlScalar(m(/^\s*-\s+command:\s*(.*)$/)![1]) };
+      if (indicator) {
+        cur = { command: "" };
+        block = { field: "command", folded: indicator[1]![0] === ">", keyIndent: line.indexOf("command"), lines: [] };
+      } else {
+        cur = { command: yamlScalar(v) };
+      }
     } else if (cur && m(/^\s+exitCode:\s*(-?\d+)/)) {
       cur.exitCode = Number(m(/^\s+exitCode:\s*(-?\d+)/)![1]);
     } else if (cur && m(/^\s+outputTail:\s*(.*)$/)) {
-      cur.outputTail = m(/^\s+outputTail:\s*(.*)$/)![1].trim();
+      const v = m(/^\s+outputTail:\s*(.*)$/)![1];
+      const indicator = v.match(/^([|>][+-]?)\s*$/);
+      if (indicator) {
+        block = { field: "outputTail", folded: indicator[1]![0] === ">", keyIndent: line.indexOf("outputTail"), lines: [] };
+      } else {
+        cur.outputTail = v.trim();
+      }
     }
   }
+  finishBlock();
   if (cur && cur.command) result.evidence.push(cur as { command: string; exitCode: number; outputTail: string });
   if (result.summary === "") result.summary = text.slice(0, 200);
   return result;

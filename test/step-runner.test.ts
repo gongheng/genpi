@@ -466,6 +466,17 @@ describe("step-runner", () => {
     expect(masksExitCode(r.evidence[0]!.command)).toBe(false);
     expect(crossCheckEvidence(r.evidence, r.evidence, "VERIFY").ok).toBe(true);
   });
+
+  it("⑳ DEBUG 回归：command/outputTail 为 YAML 块标量（|、|-、|-、>+）→ 解析为字面内容而非指示符（否则 '|-' 被 masksExitCode 误判恒真式→VERIFY 假失败，20261227-1414 升级 run 实测）", () => {
+    const r = parseResult(
+      "正文\n```yaml\nok: true\nsummary: s\nartifacts: []\nevidence:\n  - command: |-\n      npm test\n    exitCode: 0\n    outputTail: ok\n  - command: |\n      git log --oneline -3\n    exitCode: 0\n    outputTail: x\n  - command: >-\n      node scripts/check-resources.mjs\n    exitCode: 0\n    outputTail: |\n      line1\n      line2\n  - command: |-\n      test \"$(git rev-parse main)\" = \"abc\"\n    exitCode: 0\n    outputTail: (no output)\n```\n后记",
+    );
+    expect(r.evidence.map((e) => e.command)).toEqual(["npm test", "git log --oneline -3", "node scripts/check-resources.mjs", 'test "$(git rev-parse main)" = "abc"']);
+    expect(r.evidence[2]!.outputTail).toBe("line1\nline2"); // 块标量同样适用于 outputTail
+    expect(r.evidence[3]!.exitCode).toBe(0); // 块结束后 exitCode 正常落位（缩进回落终止收块）
+    expect(masksExitCode(r.evidence[3]!.command)).toBe(false); // 修复前：command='|-' 被判恒真式拒
+    expect(crossCheckEvidence(r.evidence, r.evidence, "VERIFY").ok).toBe(true);
+  });
 });
 
 /** 构造 bash 真实执行事件对（start+end）。 */
@@ -532,5 +543,81 @@ describe("lean 文档态工具集（契约 48）", () => {
     expect(seen[0]).toEqual(["read", "grep", "find", "ls", "write", "edit"]); // lean 文档态
     expect(seen[1]).toBeUndefined(); // IMPLEMENT 全集
     expect(seen[2]).toBeUndefined(); // VERIFY 全集
+  });
+});
+
+describe("回合内插话（交互升级：trySteer）", () => {
+  const okResult = "```yaml\nok: true\nsummary: 完成\nartifacts: []\nevidence: []\n```";
+
+  it("① 非流式/无活跃步/会话未支持 → false 且不发；流式期 → true 且 deliverAs:steer", async () => {
+    let streaming = false;
+    const sent: { text: string; deliverAs?: string }[] = [];
+    const s = {
+      async prompt() {
+        streaming = true;
+        await new Promise((r) => setTimeout(r, 30));
+        streaming = false;
+      },
+      subscribe: () => () => {},
+      getLastAssistantText: () => okResult,
+      dispose: () => {},
+      get isStreaming() {
+        return streaming;
+      },
+      async sendUserMessage(text: string, o?: { deliverAs?: string }) {
+        sent.push({ text, deliverAs: o?.deliverAs });
+      },
+    } as unknown as SessionLike;
+    setSessionFactoryForTest(async () => s);
+    try {
+      const runner = createPiStepRunner();
+      expect(runner.trySteer!("插话")).toBe(false); // 无活跃步：active 未建立
+      expect(sent).toEqual([]);
+      const running = runner.run(spec, () => {});
+      for (let i = 0; i < 50 && !streaming; i++) await new Promise((r) => setTimeout(r, 10));
+      expect(streaming).toBe(true);
+      expect(runner.trySteer!("改用 sqlite")).toBe(true);
+      expect(sent).toEqual([{ text: "改用 sqlite", deliverAs: "steer" }]);
+      await running;
+      expect(runner.trySteer!("又一句")).toBe(false); // 回合已结束：拒绝（引擎落边界队列）
+      expect(sent).toHaveLength(1);
+    } finally {
+      setSessionFactoryForTest(null);
+    }
+  });
+
+  it("② run 入口自愈：残留流式（孤儿回合）先清队 abort 再起步", async () => {
+    let streaming = true; // 模拟上一代际竞态残留
+    let prompted = false;
+    const cleared: number[] = [];
+    const aborted: number[] = [];
+    const s = {
+      async prompt() {
+        prompted = true;
+      },
+      subscribe: () => () => {},
+      getLastAssistantText: () => okResult,
+      dispose: () => {},
+      get isStreaming() {
+        return streaming;
+      },
+      clearQueue: () => {
+        cleared.push(1);
+        return { steering: [], followUp: [] };
+      },
+      abort: () => {
+        aborted.push(1);
+        streaming = false; // abort 即归零（与 SDK 一致的形状）
+      },
+    } as unknown as SessionLike;
+    setSessionFactoryForTest(async () => s);
+    try {
+      await createPiStepRunner().run(spec, () => {});
+      expect(cleared).toHaveLength(1);
+      expect(aborted).toHaveLength(1);
+      expect(prompted).toBe(true);
+    } finally {
+      setSessionFactoryForTest(null);
+    }
   });
 });
