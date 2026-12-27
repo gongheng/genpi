@@ -14,6 +14,7 @@ import { createShellExec, executeCleanup, planCleanup } from "../src/engine/work
 import { encodeCwd, executeSessionCleanup, planSessionCleanup, pruneEmptySessionDirs } from "../src/engine/sessions";
 import type { PhaseHistoryEntry } from "../src/engine/ledger";
 import { computeStats, computeRoutingStats, formatStats, formatRoutingStats } from "../src/stats";
+import { initFacts } from "../src/engine/facts";
 
 /** CLI 帮助（用户第一触点）：与 README「使用」节保持同步——新能力必须进这里，否则用户只能靠读源码发现 */
 const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌 pi）
@@ -24,6 +25,9 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi runs [--active]       列出台账 run（可续跑在前；--active 只列可续跑）——runId 由此获取
   genpi stats [--json]        台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量/路由校准（分歧·判源·延迟）——纪律价值的实测数字
   genpi facts                 项目事实卡查看（.genpi/facts.md——已验证命令自动记录 + 手工区；每 step 自动注入）
+  genpi init [--yes] [--force]
+                              事实卡初始化：扫描仓库生成草稿（包管理器/构建测试命令/CI 自动识别），约定/禁区留人工；
+                              --yes 免审直写合并；--force 重建已填节（引擎独占节永不碰）；幂等：输入未变即跳过
   genpi --demo-run            无模型演示模式（无需凭证）
   genpi --selftest            自检：数据根/配置/方法论资源/SDK
   genpi node <STATE> [需求] [--in <路径>] [--out <目录>] [--strict] [--cd <目录>]
@@ -164,11 +168,24 @@ export async function main(argv: string[]): Promise<number> {
     }
     return runsCli(args.activeOnly, projectRoot);
   }
+  if (argv[0] === "init") {
+    // 上下文初始化（契约 37 扩展）：扫描仓库生成事实卡草稿，人审后应用——约定/禁区是人的业务判断，引擎只填确定性的节
+    const args = parseInitArgs(argv.slice(1));
+    if (!args.ok) {
+      console.error(args.error);
+      return 2;
+    }
+    const r = initFacts(projectRoot, { yes: args.yes, force: args.force });
+    console.log(r.report.join("\n"));
+    return r.exitCode;
+  }
   if (argv[0] === "facts") {
     // 契约 37：项目事实卡查看（只读）——VERIFY 通过的验收命令自动记录，手工区随便写
+    const draftPath = join(process.cwd(), ".genpi", "facts.draft.md");
+    if (existsSync(draftPath)) console.log("（存在待确认草稿 .genpi/facts.draft.md——人工审查后跑 genpi init --yes 应用）\n");
     const factsPath = join(process.cwd(), ".genpi", "facts.md");
     if (!existsSync(factsPath)) {
-      console.log("（还没有 .genpi/facts.md——首个 feature run 的 VERIFY 通过后会自动记录验收命令；也可手工创建，每个 step 会自动注入）");
+      console.log("（还没有 .genpi/facts.md——跑 genpi init 生成草稿；首个 feature run 的 VERIFY 通过后也会自动记录验收命令，每个 step 会自动注入）");
       return 0;
     }
     console.log(readFileSync(factsPath, "utf8"));
@@ -313,6 +330,13 @@ export function parseStatsArgs(argv: string[]): { ok: true; json: boolean } | { 
   const rest = argv.filter((a) => a !== "--json");
   if (rest.length > 0) return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi stats [--json]` };
   return { ok: true, json: argv.includes("--json") };
+}
+
+/** init 参数校验（纯函数，测试面）：只认 --yes / --force。 */
+export function parseInitArgs(argv: string[]): { ok: true; yes: boolean; force: boolean } | { ok: false; error: string } {
+  const rest = argv.filter((a) => a !== "--yes" && a !== "--force");
+  if (rest.length > 0) return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi init [--yes] [--force]` };
+  return { ok: true, yes: argv.includes("--yes"), force: argv.includes("--force") };
 }
 
 async function statsCli(json: boolean, projectRoot: string): Promise<number> {

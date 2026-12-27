@@ -36,8 +36,9 @@ export interface ResolvedConfig {
    *  yaml=末尾 yaml 块文本解析（旧行为）；auto=提示工具+工具未捕荘6时回退 yaml 解析（缺省，可观测的灰度双轨）。
    *  无论何种协议，evidence 与真实 bash 执行的交叉校验不变（契约 4 是另一个不变量，不随协议迁移）。 */
   resultProtocol?: "tool" | "yaml" | "auto";
-  /** 跨 run 记忆注入量（契约 40）：滚动背景注入条数（conversation.md 尾部），缺省 5 */
-  memory?: { recent?: number };
+  /** 跨 run 记忆注入量（契约 40）：滚动背景注入条数（conversation.md 尾部），缺省 5；
+   *  factsBudget：事实卡注入预算字符数（facts 按节裁剪——禁区/约定优先保完整，缺省 3000） */
+  memory?: { recent?: number; factsBudget?: number };
   /** 推理档位（按角色）：思考过程的成本/质量旋钮——澄清/计划/验证类轻思考，评审/实现类深思考。
    *  缺省不配置 = 跟随 settings 全局档位（现状不变）。SDK 按模型能力 clamp。 */
   thinking?: Partial<Record<ModelRole, ThinkingLevel>>;
@@ -240,12 +241,18 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
       const m = merged.memory;
       if (m === undefined) return {};
       if (typeof m !== "object" || m === null || Array.isArray(m)) {
-        warnings.push("memory 配置应为对象（{ recent: n }），已忽略");
+        warnings.push("memory 配置应为对象（{ recent: n, factsBudget: n }），已忽略");
         return {};
       }
       const recent = typeof m.recent === "number" && Number.isInteger(m.recent) && m.recent >= 1 ? m.recent : undefined;
       if (m.recent !== undefined && recent === undefined) warnings.push(`memory.recent 应为 ≥1 的整数，已用默认 5：${String(m.recent)}`);
-      return recent === undefined ? {} : { memory: { recent } };
+      // factsBudget：事实卡注入预算（字符）；非法值警告回默认 3000（对齐「配置写错不再静默」）
+      const factsBudget = typeof m.factsBudget === "number" && Number.isInteger(m.factsBudget) && m.factsBudget >= 500 ? m.factsBudget : undefined;
+      if (m.factsBudget !== undefined && factsBudget === undefined) warnings.push(`memory.factsBudget 应为 ≥500 的整数，已用默认 3000：${String(m.factsBudget)}`);
+      const memory: { recent?: number; factsBudget?: number } = {};
+      if (recent !== undefined) memory.recent = recent;
+      if (factsBudget !== undefined) memory.factsBudget = factsBudget;
+      return Object.keys(memory).length > 0 ? { memory } : {};
     })(),
     ...(typeof merged.worktreeSetup === "string" && merged.worktreeSetup.trim() ? { worktreeSetup: merged.worktreeSetup.trim() } : {}),
     ...(typeof merged.persistStepSessions === "boolean" ? { persistStepSessions: merged.persistStepSessions } : {}),

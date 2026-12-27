@@ -1657,7 +1657,7 @@ function engineDecide(w: ReturnType<typeof makeWorld>, runId: string) {
 }
 
 describe("项目事实卡（契约 37）", () => {
-  it("㊿ facts 注入：.genpi/facts.md 内容随每步指令携带（2000 字截断语义）", async () => {
+  it("㊿ facts 注入：.genpi/facts.md 内容随每步指令携带（v0.5 按节预算裁剪，替代 2000 字硬截断）", async () => {
     const w = makeWorld(() => ({ result: ok() }));
     mkdirSync(join(w.projectRoot, ".genpi"), { recursive: true });
     writeFileSync(join(w.projectRoot, ".genpi", "facts.md"), "# 项目事实卡\n- 测试命令：pnpm test\n");

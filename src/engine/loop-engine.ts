@@ -9,6 +9,7 @@ import { chainFor, gateAutoReason, isValidState, PATHS, roleFor, type PathDef } 
 import { isStackTrace } from "../router";
 import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, taskAcceptanceCommands, tick, traceDefect } from "./tasks";
 import { ARTIFACT_FILE, artifactDefect, criticBlockedItems, readCriticVerdict } from "./artifacts";
+import { VERIFY_SECTION, emptyFactsTemplate, trimFactsForInjection } from "./facts";
 import { masksExitCode } from "../agent/step-runner";
 
 export interface ResourceProvider {
@@ -164,7 +165,7 @@ export class LoopEngine {
     onCreated?.(runId); // runId 在 drive 前即回调：调用方（TUI）在初始 drive 期间即可响应 escape/steering
     if (path === "feature" && !existsSync(join(this.deps.projectRoot, ".genpi", "facts.md"))) {
       // 契约 45：项目宪法引导（一次性提示，不阻塞——facts 是增益）
-      this.#emit({ type: "run_notice", runId, note: "💡 建议先填 .genpi/facts.md 项目宪法（技术栈与命令/代码约定/禁区——每 step 自动注入）；本轮先继续，VERIFY 通过的命令会自动补录" });
+      this.#emit({ type: "run_notice", runId, note: "💡 跑 `genpi init` 生成 .genpi/facts.md 项目事实卡草稿（扫描仓库自动识别技术栈与命令；约定/禁区人工补）——确认后每 step 自动注入；本轮先继续，VERIFY 通过的命令会自动补录" });
     }
     if (def.needsWorktree) {
       try {
@@ -840,11 +841,9 @@ export class LoopEngine {
    *  文件不存在则带模板创建；只动自动记录节，用户手写内容不碰。facts 是增益不是纪律——写失败由调用方吞。 */
   #captureVerifiedCommands(evidence: CommandEvidence[]): void {
     const factsPath = join(this.deps.projectRoot, ".genpi", "facts.md");
-    const SECTION = "## 已验证命令（引擎自动记录）";
+    const SECTION = VERIFY_SECTION; // 节头单源：./facts.ts（模板/合并/裁剪同源，消 dual-maintenance）
     const cap = "上限 20 行，超出按先进先出淘汰";
-    let content = existsSync(factsPath)
-      ? readFileSync(factsPath, "utf8")
-      : `# 项目事实卡（每 step 自动注入；本节为项目宪法——一次填好，全项目生效）\n\n## 技术栈与命令\n<!-- 构建/测试/lint 命令、包管理器，如：包管理器 pnpm；测试 pnpm test -->\n\n## 代码约定\n<!-- 命名/目录/风格约定 -->\n\n## 禁区\n<!-- 不要动的文件/模块 -->\n\n${SECTION}\n\n<!-- ${cap} -->\n`;
+    let content = existsSync(factsPath) ? readFileSync(factsPath, "utf8") : emptyFactsTemplate();
     if (!content.includes(SECTION)) content += `\n${SECTION}\n\n<!-- ${cap} -->\n`;
     const lines = content.split("\n");
     const head = lines.findIndex((l) => l.trim() === SECTION);
@@ -981,9 +980,10 @@ export class LoopEngine {
       }
     }
     // 契约 37：项目事实卡（.genpi/facts.md）注入——已验证的命令/项目约定随指令携带，模型不必每轮现场重新探索。
-    // 截断 2000 字防上下文膨胀（事实卡应保持精炼）；文件不存在 = 无注入（不创建，避免空模板噪音）。
+    // v0.5：按节预算裁剪（trimFactsForInjection）替代 2000 字硬截断——禁区/约定等尾部节不再被无声截掉；
+    // 预算可配（memory.factsBudget，缺省 3000）。文件不存在 = 无注入（不创建，避免空模板噪音）。
     const factsPath = join(this.deps.projectRoot, ".genpi", "facts.md");
-    const facts = existsSync(factsPath) ? readFileSync(factsPath, "utf8").slice(0, 2000) : "";
+    const facts = existsSync(factsPath) ? trimFactsForInjection(readFileSync(factsPath, "utf8"), this.deps.config.memory?.factsBudget ?? 3000) : "";
     // 契约 44：仓库结构图（git ls-files 摘要，≤1200 字符，5 分钟缓存）——改文件前先定位，勿凭空猜路径
     const repoMap = await this.#repoMap(workingDir ?? this.deps.projectRoot);
     return [
