@@ -31,7 +31,7 @@ const ok = (artifacts: string[] = [], evidence: CommandEvidence[] = []): StepRes
 
 describe("parseNodeArgs（纯语法面）", () => {
   it("① 状态合法域：六个可独立节点；未知/缺状态报错并列出合法值", () => {
-    expect(STANDALONE_STATES).toEqual(["CLARIFY", "DESIGN", "PLAN", "REVIEW", "RESEARCH", "CRITIC"]);
+    expect(STANDALONE_STATES).toEqual(["CLARIFY", "DESIGN", "PLAN", "REVIEW", "RESEARCH", "CRITIC", "DESIGN_SYSTEM", "PROTOTYPE"]); // v0.5：原型先行两态可独立直跑
     expect(parseNodeArgs(["review", "看看这个 diff"]).ok).toBe(true); // 大小写归一
     const bad = parseNodeArgs(["IMPLEMENT", "写代码"]);
     expect(bad.ok).toBe(false);

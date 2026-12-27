@@ -2,7 +2,7 @@
 // 各司其职的对外形态：ORCA/Zed 等外部管理器可把 genpi 的单个专职能力（REVIEW/DESIGN/…）当普通 agent 调度。
 // 复用面：StepSpec（角色模型+方法论+工具集）与 StepRunner 与引擎同一条执行路径；证据校验/产物存在性
 // 校验在 step-runner 层照样生效；节校验器（--strict）是纯函数按需携带。引擎层的台账/门禁/预算/续跑不在。
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { artifactDefect } from "./artifacts";
 import { STATE_INSTRUCTIONS, planDefect, type ResourceProvider } from "./loop-engine";
@@ -12,13 +12,13 @@ import type { StepEvent, StepRunner, StepSpec, StepResult } from "../types";
 
 /** 可独立直跑的节点（文档进/文档出，自包含）：IMPLEMENT/VERIFY/GATE_MR 不在——它们的价值来自
  *  worktree 隔离/pinned 验收命令/证据交叉/门禁这套链条，拎出来即退化成普通编码 agent。 */
-export const STANDALONE_STATES = ["CLARIFY", "DESIGN", "PLAN", "REVIEW", "RESEARCH", "CRITIC"] as const;
+export const STANDALONE_STATES = ["CLARIFY", "DESIGN", "PLAN", "REVIEW", "RESEARCH", "CRITIC", "DESIGN_SYSTEM", "PROTOTYPE"] as const;
 export type StandaloneState = (typeof STANDALONE_STATES)[number];
 
 export interface NodeArgs {
   state: StandaloneState;
   request: string;
-  /** 输入：PLAN/CRITIC 须指向 design.md（所在目录或文件）；REVIEW 可指向待审路径 */
+  /** 输入：PLAN/CRITIC 须指向 design.md、PROTOTYPE 须指向 design-system.md（所在目录或文件）；REVIEW 可指向待审路径 */
   inPath?: string;
   /** 输出目录（产物落这里）：缺省当前目录；不存在则创建 */
   outDir: string;
@@ -51,11 +51,14 @@ export function parseNodeArgs(argv: string[]): NodeArgsResult {
     else rest.push(a);
   }
   const request = rest.join(" ").trim();
-  if ((state === "CLARIFY" || state === "DESIGN" || state === "RESEARCH") && !request) {
+  if ((state === "CLARIFY" || state === "DESIGN" || state === "RESEARCH" || state === "DESIGN_SYSTEM") && !request) {
     return { ok: false, error: `${state} 需要需求文本（如：genpi node ${state} "把导出改成 CSV"）` };
   }
   if ((state === "PLAN" || state === "CRITIC") && !flags.in) {
     return { ok: false, error: `${state} 需要 --in 指向 design.md（所在目录或文件）——它审/拆的是设计文档` };
+  }
+  if (state === "PROTOTYPE" && !flags.in) {
+    return { ok: false, error: "PROTOTYPE 需要 --in 指向 design-system.md（所在目录或文件）——它按设计系统产出原型页" };
   }
   return {
     ok: true,
@@ -81,6 +84,11 @@ export function validateNodePaths(args: NodeArgs): { ok: true; inDir?: string } 
       if (existsSync(join(p, "design.md"))) inDir = p;
       else if (p.endsWith("design.md")) inDir = p.slice(0, -"design.md".length).replace(/[\\/]+$/, "") || "/";
       else return { ok: false, error: `--in 须指向 design.md（所在目录或文件），当前：${args.inPath}` };
+    } else if (args.state === "PROTOTYPE") {
+      // 须能解析到 design-system.md：目录含之，或本身就是该文件
+      if (existsSync(join(p, "design-system.md"))) inDir = p;
+      else if (p.endsWith("design-system.md")) inDir = p.slice(0, -"design-system.md".length).replace(/[\\/]+$/, "") || "/";
+      else return { ok: false, error: `--in 须指向 design-system.md（所在目录或文件），当前：${args.inPath}` };
     } else {
       inDir = p;
     }
@@ -94,13 +102,12 @@ export function validateNodePaths(args: NodeArgs): { ok: true; inDir?: string } 
 
 /** 单节点指令（纯函数）：与引擎 #instruction 同骨架的最小版——无台账/steering/问答/前轮上下文。 */
 export function nodeInstruction(state: StandaloneState, request: string, inDir: string | undefined, outDir: string): string {
-  const input =
-    state === "PLAN" || state === "CRITIC"
-      ? `# 输入：${inDir}/design.md——先读再动手`
-      : (() => {
-          if (state !== "REVIEW") return "";
-          return inDir ? `# 审查对象：${inDir}` : "# 审查对象：当前工作目录的 git 未提交变更（git diff / git status 自行核实）";
-        })();
+  const input = (() => {
+    if (state === "PLAN" || state === "CRITIC") return `# 输入：${inDir}/design.md——先读再动手`;
+    if (state === "PROTOTYPE") return `# 输入：${inDir}/design-system.md——先读再动手`;
+    if (state !== "REVIEW") return "";
+    return inDir ? `# 审查对象：${inDir}` : "# 审查对象：当前工作目录的 git 未提交变更（git diff / git status 自行核实）";
+  })();
   return [
     `# 节点任务（独立运行）：${STATE_INSTRUCTIONS[state] ?? state}`,
     request ? `# 需求：${request}` : "",
@@ -143,6 +150,13 @@ export interface NodeRunResult {
 /** 产物契约校验（--strict）：PLAN 查 tasks.md checkbox 格式；文档态查必需节；CLARIFY/REVIEW 无产物契约返回 undefined。 */
 export function strictDefect(state: StandaloneState, outDir: string): string | undefined {
   if (state === "PLAN") return planDefect(outDir) ?? undefined;
+  if (state === "PROTOTYPE") {
+    // 原型产物契约：入口页必须存在且非空（页面集是否存在归 --in 设计系统与结果自报）
+    const entry = join(outDir, "prototype", "index.html");
+    if (!existsSync(entry)) return "prototype/index.html 缺失（原型入口页必须存在）";
+    if (readFileSync(entry, "utf8").trim().length === 0) return "prototype/index.html 为空（原型入口页必须非空）";
+    return undefined;
+  }
   return artifactDefect(state, outDir) ?? undefined;
 }
 

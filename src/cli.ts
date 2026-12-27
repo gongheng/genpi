@@ -31,9 +31,9 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi --demo-run            无模型演示模式（无需凭证）
   genpi --selftest            自检：数据根/配置/方法论资源/SDK
   genpi node <STATE> [需求] [--in <路径>] [--out <目录>] [--strict] [--cd <目录>]
-                              单节点直跑：CLARIFY/DESIGN/PLAN/REVIEW/RESEARCH/CRITIC 当独立 agent 用——
-                              不建 run、无门禁、无台账；PLAN/CRITIC 须 --in 指向 design.md；--strict 开节校验
-                              （exit：0 成功 / 1 步骤失败 / 2 用法错误 / 3 产物缺陷）
+                              单节点直跑：CLARIFY/DESIGN/PLAN/REVIEW/RESEARCH/CRITIC/DESIGN_SYSTEM/PROTOTYPE 当独立 agent 用——
+                              不建 run、无门禁、无台账；PLAN/CRITIC 须 --in 指向 design.md、PROTOTYPE 须 --in 指向 design-system.md；
+                              --strict 开节校验（exit：0 成功 / 1 步骤失败 / 2 用法错误 / 3 产物缺陷）
   genpi acp [--node <STATE>]   ACP v1 agent（stdio NDJSON）——供 Zed 等 ACP 客户端的 Agent Panel 接入；
                               --node 指定后为单节点 agent（每个输入跑一次该节点，不建 run/无门禁），
                               可在 Zed agent_servers 里按节点注册多个（如 genpi-review: args ["acp","--node","REVIEW"]）
