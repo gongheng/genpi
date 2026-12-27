@@ -234,7 +234,7 @@ export class Conversation {
         return;
       }
       void ledger // 写失败绝不阻塞路由
-        .appendRouting(this.deps.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: text.slice(0, 64) })
+        .appendRouting(this.deps.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: text.slice(0, 64), ...(route.conflictWith ? { conflictWith: route.conflictWith } : {}) })
         .catch(() => {});
       if (route.path === "chat") {
         // 只读直答（T27）：回合由自己的回答结算；流式期相位仍为 routing——此时的输入入缓冲（T5 同款），cancel 目标为 chat 会话

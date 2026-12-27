@@ -118,7 +118,7 @@ export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, de
     if (deps.node) {
       // P3 节点模式：不建引擎会话/台账——单节点直跑（角色模型按 config.models，方法论/证据校验同引擎路径）
       const config = resolveConfig(projectRoot, deps.agentDir);
-      const runner = deps.nodeRunner ?? createPiStepRunner({ models: config.models, persistStepSessions: config.persistStepSessions });
+      const runner = deps.nodeRunner ?? createPiStepRunner({ models: config.models, resultProtocol: config.resultProtocol, persistStepSessions: config.persistStepSessions });
       entry.nodeCtx = { state: deps.node, cwd: projectRoot, send, deps: { runner, resources: createResourceProvider() }, abort: () => runner.abort?.() };
     } else {
       entry.conversation = new Conversation(convDeps, send);

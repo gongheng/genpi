@@ -1,7 +1,7 @@
 // genpi stats（契约 34，只读聚合）：从台账 phase-history 聚合「纪律有值」的实测证据——
 // 首验通过率 / DEBUG 诊断介入 / 门禁驳回率 / budget 烧毁 / 循环时长 / token 用量。
 // 数据源是引擎既有落账（零新写入口）：run.json + phase-history.jsonl；本模块纯计算，IO 归 CLI。
-import type { PhaseHistoryEntry } from "./engine/ledger";
+import type { PhaseHistoryEntry, RoutingLogEntry } from "./engine/ledger";
 import type { RunRecord } from "./types";
 
 export interface GateStats {
@@ -167,5 +167,73 @@ export function formatStats(r: StatsReport): string {
   if (r.critic.runs > 0) lines.push(`评审：CRITIC 评审 ${r.critic.runs} 个 run · 阻断打回 ${r.critic.blocks} 次`);
   if (r.durationMs.avgMs !== null) lines.push(`时长（done ${r.durationMs.doneRuns} 个，墙钟含跨会话空闲）：平均 ${fmtDuration(r.durationMs.avgMs)}`);
   if (r.tokens.input > 0 || r.tokens.output > 0) lines.push(`用量：in ${fmtTok(r.tokens.input)}/out ${fmtTok(r.tokens.output)} tok`);
+  return lines.join("\n");
+}
+
+// ---------- 路由校准报表（校准闭环消费端）：routing.jsonl 只读聚合——分歧/判源分布是调规则的证据 ----------
+
+export interface RoutingStats {
+  /** 路由总次数（routing.jsonl 行数，含 chat/前缀） */
+  total: number;
+  byPath: Record<string, number>;
+  bySource: Record<string, number>;
+  /** soft 启发式与模型路径分歧次数（校准抽样入口；分歧本身不是错误，连续分歧的规则该被审视） */
+  conflicts: number;
+  /** 分歧明细：启发式判 X、模型判 Y，按出现次数降序（最多保留 10 组） */
+  conflictDetail: Array<{ heuristic: string; model: string; count: number }>;
+  /** 模型路由平均延迟 ms（by=model 且带 ms 的行） */
+  avgModelMs: number | null;
+}
+
+/** 路由日志聚合（纯函数，IO 归 CLI）：行损坏按跳过——统计永不因个别行损坏而失败（与 computeStats 同纪律）。 */
+export function computeRoutingStats(entries: RoutingLogEntry[]): RoutingStats {
+  const byPath: Record<string, number> = {};
+  const bySource: Record<string, number> = {};
+  let conflicts = 0;
+  const detail = new Map<string, number>();
+  let modelMs = 0;
+  let modelCount = 0;
+  for (const e of entries) {
+    byPath[e.path] = (byPath[e.path] ?? 0) + 1;
+    bySource[e.by] = (bySource[e.by] ?? 0) + 1;
+    if (e.conflictWith) {
+      conflicts += 1;
+      const key = `${e.conflictWith}→${e.path}`;
+      detail.set(key, (detail.get(key) ?? 0) + 1);
+    }
+    if (e.by === "model" && typeof e.ms === "number" && e.ms > 0) {
+      modelMs += e.ms;
+      modelCount += 1;
+    }
+  }
+  const conflictDetail = [...detail.entries()]
+    .map(([k, count]) => {
+      const [heuristic, model] = k.split("→");
+      return { heuristic: heuristic ?? "?", model: model ?? "?", count };
+    })
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 10);
+  return {
+    total: entries.length,
+    byPath,
+    bySource,
+    conflicts,
+    conflictDetail,
+    avgModelMs: modelCount > 0 ? Math.round(modelMs / modelCount) : null,
+  };
+}
+
+export function formatRoutingStats(r: RoutingStats): string {
+  if (r.total === 0) return "🧭 路由日志为空（.genpi/routing.jsonl 无记录）——在 TUI 里跑一次路由后再看。";
+  const paths = Object.entries(r.byPath).map(([k, v]) => `${k} ${v}`).join(" · ");
+  const srcs = Object.entries(r.bySource).map(([k, v]) => `${k} ${v}`).join(" · ");
+  const lines = [`🧭 路由校准统计（${r.total} 次路由）`, `路径：${paths}`, `判源：${srcs}`];
+  if (r.avgModelMs !== null) lines.push(`模型路由平均延迟：${r.avgModelMs}ms`);
+  if (r.conflicts > 0) {
+    const detail = r.conflictDetail.map((c) => `${c.heuristic}→${c.model} ×${c.count}`).join(" · ");
+    lines.push(`分歧（soft启发式→模型，供校准抽样）：${r.conflicts} 次${detail ? `\n  ${detail}` : ""}`);
+  } else {
+    lines.push("分歧：无（soft 启发式与模型路径全程一致）");
+  }
   return lines.join("\n");
 }

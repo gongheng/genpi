@@ -52,6 +52,7 @@ export function bootstrap(opts: BootstrapOptions): Bootstrapped {
         models: config.models, // 契约 16：节点角色模型
         thinkingLevels: config.thinking, // 契约 16 扩展：按角色推理档位（缺省跟随 settings 全局）
         stepTools: config.stepTools, // 契约 48：lean 文档态工具集（缺省 full 全集）
+        resultProtocol: config.resultProtocol, // v0.4 结构化输出：submit_result 工具 + yaml fallback 双轨（缺省 auto）
         defaultModel: opts.defaultModel, // 跟随交互会话 /model 切换（低于角色配置）
         persistStepSessions: config.persistStepSessions, // 自审四遍：可关步骤会话落盘（缺省 true 沿用「供审计」）
       }),

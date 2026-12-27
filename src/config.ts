@@ -32,6 +32,10 @@ export interface ResolvedConfig {
   taskSession?: "per-task" | "shared";
   /** 澄清模式（契约 46）：grill=拷问式（一轮一问+选项+决策树深挖，缺省）；batch=一次性列齐 ≤5 问（旧行为） */
   clarifyMode?: "grill" | "batch";
+  /** 步骤结果协议（v0.4 结构化输出）：tool=submit_result 工具调用（schema 校验，yaml 解析器退役路径）；
+   *  yaml=末尾 yaml 块文本解析（旧行为）；auto=提示工具+工具未捕荘6时回退 yaml 解析（缺省，可观测的灰度双轨）。
+   *  无论何种协议，evidence 与真实 bash 执行的交叉校验不变（契约 4 是另一个不变量，不随协议迁移）。 */
+  resultProtocol?: "tool" | "yaml" | "auto";
   /** 跨 run 记忆注入量（契约 40）：滚动背景注入条数（conversation.md 尾部），缺省 5 */
   memory?: { recent?: number };
   /** 推理档位（按角色）：思考过程的成本/质量旋钮——澄清/计划/验证类轻思考，评审/实现类深思考。
@@ -218,6 +222,12 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
       warnings.push(`clarifyMode 值无效（${String(merged.clarifyMode)}）：可用 grill / batch，已用默认 grill`);
       return { clarifyMode: "grill" };
     })(),
+    ...(() => {
+      if (merged.resultProtocol === undefined) return {};
+      if (merged.resultProtocol === "tool" || merged.resultProtocol === "yaml" || merged.resultProtocol === "auto") return { resultProtocol: merged.resultProtocol };
+      warnings.push(`resultProtocol 值无效（${String(merged.resultProtocol)}）：可用 tool / yaml / auto，已用默认 auto`);
+      return { resultProtocol: "auto" };
+    })(),
     ...(merged.t0Mode !== undefined ? (() => {
       if (merged.t0Mode === "in-place" || merged.t0Mode === "isolated") return { t0Mode: merged.t0Mode };
       warnings.push(`t0Mode 值无效（${String(merged.t0Mode)}）：可用 isolated / in-place，已用默认 isolated`);
@@ -235,7 +245,7 @@ export function resolveConfig(projectRoot: string, agentDir: string): ResolvedCo
       }
       const recent = typeof m.recent === "number" && Number.isInteger(m.recent) && m.recent >= 1 ? m.recent : undefined;
       if (m.recent !== undefined && recent === undefined) warnings.push(`memory.recent 应为 ≥1 的整数，已用默认 5：${String(m.recent)}`);
-      return recent !== undefined ? { memory: { recent } } : {};
+      return recent === undefined ? {} : { memory: { recent } };
     })(),
     ...(typeof merged.worktreeSetup === "string" && merged.worktreeSetup.trim() ? { worktreeSetup: merged.worktreeSetup.trim() } : {}),
     ...(typeof merged.persistStepSessions === "boolean" ? { persistStepSessions: merged.persistStepSessions } : {}),

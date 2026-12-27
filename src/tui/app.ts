@@ -648,7 +648,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       const route = await routeRequest(request, undefined, { allowCodePaths: opts.hasGit !== false, lastRun: lastDone ?? undefined, routerModel: config.models.router }); // T38/F8：models.router 小快模型降路由延迟与成本
       // 交互v2#1：路由决策全量入史（含 chat——不建 run 也有审计；B 方案校准数据源）。写失败绝不阻塞路由
       void ledger
-        .appendRouting(opts.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: request.slice(0, 64) })
+        .appendRouting(opts.projectRoot, { ts: new Date().toISOString(), path: route.path, by: route.by, tier: route.tier, ms: Date.now() - t0, text: request.slice(0, 64), ...(route.conflictWith ? { conflictWith: route.conflictWith } : {}) })
         .catch(() => {});
       if (route.path === "chat") {
         status(undefined);

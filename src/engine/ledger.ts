@@ -13,6 +13,8 @@ export interface PhaseHistoryEntry {
   note?: string;
   /** T38/D6：本步 token 用量（人读格式，如 "in 12.3k/out 1.2k tok"） */
   usage?: string;
+  /** 结果协议（v0.4 结构化输出）：tool/yaml——fallback 率观测的数据源 */
+  protocol?: string;
 }
 
 export interface RoutingLogEntry {
@@ -23,6 +25,8 @@ export interface RoutingLogEntry {
   ms?: number;
   /** 请求原文预览（64 字）——校准抽样用 */
   text: string;
+  /** 路由分歧回流（校准闭环）：by=model 且 soft 启发式路径与模型不一致时的启发式路径值（router.routeRequest 落定） */
+  conflictWith?: string;
 }
 
 export interface Ledger {

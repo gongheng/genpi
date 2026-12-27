@@ -13,7 +13,7 @@ import type { RunRecord } from "../src/types";
 import { createShellExec, executeCleanup, planCleanup } from "../src/engine/worktree";
 import { encodeCwd, executeSessionCleanup, planSessionCleanup, pruneEmptySessionDirs } from "../src/engine/sessions";
 import type { PhaseHistoryEntry } from "../src/engine/ledger";
-import { computeStats, formatStats } from "../src/stats";
+import { computeStats, computeRoutingStats, formatStats, formatRoutingStats } from "../src/stats";
 
 /** CLI 帮助（用户第一触点）：与 README「使用」节保持同步——新能力必须进这里，否则用户只能靠读源码发现 */
 const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌 pi）
@@ -22,7 +22,7 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi                       在项目目录打开 TUI，直接描述需求
   genpi --resume <runId>      从台账恢复中断的循环
   genpi runs [--active]       列出台账 run（可续跑在前；--active 只列可续跑）——runId 由此获取
-  genpi stats [--json]        台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量——纪律价值的实测数字
+  genpi stats [--json]        台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量/路由校准（分歧·判源·延迟）——纪律价值的实测数字
   genpi facts                 项目事实卡查看（.genpi/facts.md——已验证命令自动记录 + 手工区；每 step 自动注入）
   genpi --demo-run            无模型演示模式（无需凭证）
   genpi --selftest            自检：数据根/配置/方法论资源/SDK
@@ -329,7 +329,16 @@ async function statsCli(json: boolean, projectRoot: string): Promise<number> {
     }
   }
   const report = computeStats(runs, histories);
-  console.log(json ? JSON.stringify(report, null, 2) : formatStats(report));
+  // 路由校准报表（校准闭环消费端）：routing.jsonl 只读聚合——文件缺失/损坏按空统计，不影响 run 台账输出
+  let routing = null as ReturnType<typeof computeRoutingStats> | null;
+  try {
+    const raw = await readFile(join(projectRoot, ".genpi", "routing.jsonl"), "utf8");
+    const entries = raw.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Parameters<typeof computeRoutingStats>[0][number]);
+    routing = computeRoutingStats(entries);
+  } catch {
+    /* 无 routing.jsonl / 读盘失败：路由报表缺省输出空态 */
+  }
+  console.log(json ? JSON.stringify({ ...report, routing }, null, 2) : `${formatStats(report)}\n${routing ? formatRoutingStats(routing) : formatRoutingStats({ total: 0, byPath: {}, bySource: {}, conflicts: 0, conflictDetail: [], avgModelMs: null })}`);
   return 0;
 }
 

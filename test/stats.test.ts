@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { PhaseHistoryEntry } from "../src/engine/ledger";
 import type { RunRecord } from "../src/types";
-import { computeStats, formatStats, parseUsage } from "../src/stats";
+import { computeRoutingStats, computeStats, formatRoutingStats, formatStats, parseUsage } from "../src/stats";
 import { parseStatsArgs } from "../src/cli";
 
 const h = (ts: string, event: string, from = "INIT", extra: Partial<PhaseHistoryEntry> = {}): PhaseHistoryEntry => ({
@@ -189,5 +189,41 @@ describe("GATE_REQ 排序与 CRITIC 维度（契约 41/35）", () => {
     const text = formatStats(report);
     expect(text).toContain("CRITIC 评审 1 个 run · 阻断打回 1 次");
     expect(text.indexOf("GATE_REQ")).toBeLessThan(text.indexOf("GATE_DESIGN"));
+  });
+});
+
+describe("路由校准统计（v0.4：routing.jsonl 只读聚合）", () => {
+  const e = (o: { path: string; by: string; ms?: number; conflictWith?: string }) => ({ ts: "2026-12-27T10:00:00.000Z", text: "x", ...o });
+
+  it("① 计数/判源/分歧明细/模型延迟均值；损坏行由 CLI 层跳过（此处纯函数只收合法行）", () => {
+    const r = computeRoutingStats([
+      e({ path: "chat", by: "model", ms: 1000 }),
+      e({ path: "bugfix", by: "model", ms: 3000, conflictWith: "research" }),
+      e({ path: "feature", by: "prefix" }),
+      e({ path: "feature", by: "heuristic" }),
+      e({ path: "bugfix", by: "model", ms: 2000, conflictWith: "chat" }),
+    ]);
+    expect(r.total).toBe(5);
+    expect(r.byPath).toEqual({ chat: 1, bugfix: 2, feature: 2 });
+    expect(r.bySource).toEqual({ model: 3, prefix: 1, heuristic: 1 });
+    expect(r.conflicts).toBe(2);
+    expect(r.conflictDetail[0]).toEqual({ heuristic: "research", model: "bugfix", count: 1 }); // 同计数保持插入序
+    expect(r.conflictDetail[1]).toEqual({ heuristic: "chat", model: "bugfix", count: 1 });
+    expect(r.avgModelMs).toBe(2000);
+  });
+
+  it("② 空态与格式：空日志提示；有分歧时明细附后", () => {
+    expect(formatRoutingStats({ total: 0, byPath: {}, bySource: {}, conflicts: 0, conflictDetail: [], avgModelMs: null })).toContain("路由日志为空");
+    const out = formatRoutingStats({
+      total: 3,
+      byPath: { chat: 2, bugfix: 1 },
+      bySource: { model: 3 },
+      conflicts: 1,
+      conflictDetail: [{ heuristic: "bugfix", model: "chat", count: 1 }],
+      avgModelMs: 1100,
+    });
+    expect(out).toContain("分歧");
+    expect(out).toContain("bugfix→chat ×1");
+    expect(out).toContain("1100ms");
   });
 });

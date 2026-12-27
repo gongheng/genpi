@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildRouterPrompt, chatToolPolicy, heuristicRoute, isQuestionShaped, maxTier, parsePrefix, polishTitle, routeRequest, isStackTrace } from "../src/router";
+import { buildRouterPrompt, chatToolPolicy, deterministicSignals, heuristicRoute, isQuestionShaped, maxTier, parsePrefix, polishTitle, routeRequest, isStackTrace } from "../src/router";
 
 describe("router", () => {
   it("① 启发式：research 优先于 bugfix（'调研修复方案'→research）", () => {
@@ -270,5 +270,35 @@ describe("贴报错直达修复（契约 39）", () => {
     expect(isStackTrace("Traceback (most recent call last):\n  File \"a.py\", line 3, in <module>\n    boom")).toBe(true);
     expect(isStackTrace("warning: config at line 10:20 loaded")).toBe(false); // 无 at 帧行
     expect(isStackTrace("at 十点开会")).toBe(false);
+  });
+});
+
+describe("启发式分层 + 语言门（v0.4 校准闭环前置）", () => {
+  it("㉖ 语言门：英文请求命中 EN 词表不再漏判落默认 feature；中文规则对纯英文零误伤", () => {
+    expect(heuristicRoute("please fix the login crash").path).toBe("bugfix");
+    expect(heuristicRoute("investigate caching options and compare trade-offs").path).toBe("research");
+    expect(heuristicRoute("clean up merged branch").path).toBe("ops");
+    expect(heuristicRoute("hello!").path).toBe("chat");
+    expect(heuristicRoute("write a PRD for the search feature").path).toBe("prd");
+    expect(heuristicRoute("add a login page").path).toBe("feature"); // 无关键词：默认 feature 不变
+    expect(heuristicRoute("this is a security related upgrade of dependencies").tier).toBe("t2"); // EN 风险词入 tier 下限
+  });
+
+  it("㉙ 确定性证据层（deterministicSignals）：waive/tier/chore 与 heuristicRoute 语义一致，可独立被 routeRequest 消费", () => {
+    expect(deterministicSignals("加导出功能，验收标准：导出 csv 打开正常")).toMatchObject({ waive: true, tier: "t1", chore: false });
+    expect(deterministicSignals("升级依赖到最新版")).toMatchObject({ tier: "t0", chore: true });
+    expect(deterministicSignals("升级认证模块的依赖")).toMatchObject({ tier: "t2", chore: false }); // T2 拦住 chore
+    expect(heuristicRoute("升级依赖到最新版").tier).toBe("t0"); // 组合输出与信号层一致
+  });
+
+  it("㉚ 路由分歧回流（校准闭环）：soft 层与模型分歧落 conflictWith（不改判），一致不带字段；兜底分支无分歧概念", async () => {
+    const m = await routeRequest("帮我修登录报错", async () => ({ path: "chat", tier: "t1" as const, waive: false, title: "t", reason: "模型判 chat", by: "model" as const }));
+    expect(m.conflictWith).toBe("bugfix"); // soft 层判 bugfix：分歧留痕，不覆盖模型
+    expect(m.path).toBe("chat");
+    const agree = await routeRequest("帮我修登录报错", async () => ({ path: "bugfix", tier: "t1" as const, waive: false, title: "t", reason: "r", by: "model" as const }));
+    expect(agree.conflictWith).toBeUndefined();
+    const h = await routeRequest("随便一句话", async () => { throw new Error("模型不可用"); });
+    expect(h.by).toBe("heuristic"); // 兜底分支本身就是 soft 层产物，无分歧
+    expect(h.conflictWith).toBeUndefined();
   });
 });

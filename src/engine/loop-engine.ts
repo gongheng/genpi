@@ -57,7 +57,7 @@ export const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
   FIX: "按根因修复（最小 diff，不顺手重构）",
   REVIEW: "审查变更：spec 符合度 + 代码质量两轴",
   RESEARCH: "调研并产出 conclusion.md（结论/依据/引用清单，节用 markdown 标题——缺节不放行）",
-  DEBUG: "诊断 VERIFY 失败：重跑失败命令，定位根因与最小修复方案，写入运行目录 diagnosis-latest.md（修复态会自动读取）。写完文件后必须继续在回复中给出 yaml 结果块结尾（ok/summary/artifacts/evidence），没有结果块即判失败",
+  DEBUG: "诊断 VERIFY 失败：重跑失败命令，定位根因与最小修复方案，写入运行目录 diagnosis-latest.md（修复态会自动读取）。写完文件后必须按本步约定提交结果（submit_result 工具，无法调工具时用 yaml 结果块结尾 ok/summary/artifacts/evidence），没有结果即判失败",
   PRD: "写 prd.md（背景与目标/用户故事/验收标准/非目标/优先级与分期，节用 markdown 标题——缺节不放行），保存到运行目录",
   EXECUTE: "执行运维操作（ops，契约 30）：先只读核对事实（分支 / 工作树 / PR 状态）→ 列出将变更的引用与不可逆项 → 再执行；删分支 / worktree 类命令执行前 MUST 以单行 ❓ 向用户确认（需求原话或 CLARIFY 勾选已逐项指明对象的可跳过）；结果报告合并 / 删除 / 保留了什么",
 };
@@ -67,10 +67,10 @@ const now = () => new Date().toISOString();
 /** 产出文档的状态：指令强制标题用简短动宾短语，不复述需求原话（T22） */
 const ARTIFACT_STATES = new Set<StateId>(["CLARIFY", "DESIGN", "CRITIC", "PLAN", "PRD", "RESEARCH"]);
 
-/** 回合内直注包装：标明用户中途指示 + 重申本步结果块格式（插话调整方向，不得破坏 StepResult 协议——
- *  模型在插话后仍须以 yaml 结果块结尾，parseResult 才能结算本步）。 */
+/** 回合内直注包装：标明用户中途指示 + 重申本步结果协议（插话调整方向，不得破坏 StepResult 协议——
+ *  模型在插话后仍须提交结果（submit_result 工具，或 yaml 结果块回退），parseResult/工具捕获才能结算本步）。 */
 function steerLive(text: string): string {
-  return `# 用户新指示（steering，立即调整方向）\n${text}\n# 本步结束仍须按原约定输出 yaml 结果块（ok/summary/artifacts/evidence）`;
+  return `# 用户新指示（steering，立即调整方向）\n${text}\n# 本步结束仍须按原约定提交结果（ok/summary/artifacts/evidence）`;
 }
 
 export class LoopEngine {
@@ -550,7 +550,10 @@ export class LoopEngine {
         const inPlace = this.#inPlace(rec);
         const preview = gate.artifact === "mr" ? await this.deps.git.mrPreview(inPlace ? this.deps.projectRoot : rec.worktree ?? "", inPlace ? "HEAD" : rec.baseSha) : undefined;
         // 交互 P1：批准后果默认随门禁块可见（契约 31 后 a=合并，此前后果只在 p 预览里）；T2/大变更追加风险标注
-        const consequence = gate.artifact === "mr" ? (inPlace ? "本地模式（t0 in-place）：批准=本地归档——改动留在当前分支，不推送/不建 PR" : gateMrConsequence(rec.tier, preview)) : undefined;
+        const consequence = (() => {
+          if (gate.artifact !== "mr") return undefined;
+          return inPlace ? "本地模式（t0 in-place）：批准=本地归档——改动留在当前分支，不推送/不建 PR" : gateMrConsequence(rec.tier, preview);
+        })();
         const rounds = rec.gateRounds?.[state] ?? 0; // 打回轮次随门禁块可见（防无限打回循环）
         const baseNote = rounds > 0 ? `${gate.artifact}（打回 ${rounds}/${this.deps.config.gateChangeBudget}）` : gate.artifact;
         const note = state === "GATE_DESIGN" && rec.criticVerdict === "pass" ? `${baseNote}（critic 已通过）` : baseNote; // 契约 35：人审时知道评审结论
@@ -611,7 +614,13 @@ export class LoopEngine {
         if (state === "CRITIC") {
           const verdict = readCriticVerdict(runDir);
           rec.criticVerdict = verdict;
-          await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "CRITIC", to: "CRITIC", event: "critic_done", note: verdict === "blocked" ? "存在未解决阻断项" : verdict === "pass" ? "无阻断项，通过" : "critic.md 缺失或无阻断项节——无裁决" });
+          // verdict → 人读裁决说明（无阻断项节=critic.md 残缺，同样不放行）
+          const verdictNote = (() => {
+            if (verdict === "blocked") return "存在未解决阻断项";
+            if (verdict === "pass") return "无阻断项，通过";
+            return "critic.md 缺失或无阻断项节——无裁决";
+          })();
+          await this.deps.ledger.appendHistory(runDir, { ts: now(), from: "CRITIC", to: "CRITIC", event: "critic_done", note: verdictNote });
           if (verdict === "blocked") {
             const rounds = (rec.gateRounds?.["GATE_DESIGN"] ?? 0) + 1;
             rec.gateRounds = { ...(rec.gateRounds ?? {}), GATE_DESIGN: rounds };
@@ -635,14 +644,14 @@ export class LoopEngine {
           }
         }
         const next = state === "DEBUG" && def.debugTo ? def.debugTo : chain[chain.indexOf(state) + 1]; // DEBUG 不在链上：诊断完成回修复态（契约 23）
-        await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: next, event: state === "DEBUG" ? "debug_to_fix" : "step_ok", evidence: result.evidence, note: result.summary, ...(result.usage ? { usage: fmtUsage(result.usage) } : {}) });
+        await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: next, event: state === "DEBUG" ? "debug_to_fix" : "step_ok", evidence: result.evidence, note: result.summary, ...(result.usage ? { usage: fmtUsage(result.usage) } : {}), ...(result.protocol ? { protocol: result.protocol } : {}) });
         rec.currentState = next;
         await this.deps.ledger.writeRun(runDir, rec);
       } else {
         const left = (rec.budget[state] ?? this.deps.config.budget) - 1;
         rec.budget[state] = left;
         await this.deps.ledger.writeRun(runDir, rec);
-        await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: state, event: "step_fail", budgetLeft: left, note: result.summary.slice(0, 200) }); // E2E 暴露：失败原因必须落史（否则只能猜）
+        await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: state, event: "step_fail", budgetLeft: left, note: result.summary.slice(0, 200), ...(result.protocol ? { protocol: result.protocol } : {}) }); // E2E 暴露：失败原因必须落史（否则只能猜）
         this.#emit({ type: "budget_changed", runId, state, remaining: left });
         if (left <= 0) {
           rec.status = "stopped";
@@ -756,7 +765,7 @@ export class LoopEngine {
         await this.deps.ledger.writeRun(runDir, r2);
       }
     }
-    return { ok: true, summary: `完成 ${tasks.length} 个任务`, artifacts: ["tasks.md"], evidence: last.evidence, ...(usage ? { usage } : {}) };
+    return { ok: true, summary: `完成 ${tasks.length} 个任务`, artifacts: ["tasks.md"], evidence: last.evidence, ...(usage ? { usage } : {}), ...(last.protocol ? { protocol: last.protocol } : {}) };
   }
 
   /** 产物文档节校验（契约 27，#runPlan 同模式）：design.md/conclusion.md/prd.md 完成后查必需节——

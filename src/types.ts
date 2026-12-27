@@ -66,6 +66,8 @@ export interface StepResult {
   usage?: { input: number; output: number };
   /** 本步 pi 会话 id（会话转录持久于 ~/.genpi/sessions/<cwd>/<ts>_<sessionId>.jsonl）：引擎收入 run.sessionIds，供审计定位（设计已有字段，此前从未写入） */
   sessionId?: string;
+  /** 结果协议（v0.4 结构化输出）：tool=submit_result 工具调用捕获；yaml=末尾 yaml 块解析（fallback 路径）。引擎落 phase-history 供 fallback 率观测 */
+  protocol?: "tool" | "yaml";
 }
 
 /** 步骤事件（StepRunner → 引擎）。tool_start/tool_end（契约 29）：每次工具执行的开始/结束，供 ACP 映射 tool_call/tool_call_update；TUI 不消费。 */

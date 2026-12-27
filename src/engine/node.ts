@@ -8,7 +8,7 @@ import { artifactDefect } from "./artifacts";
 import { STATE_INSTRUCTIONS, planDefect, type ResourceProvider } from "./loop-engine";
 import { roleFor } from "./paths";
 import type { ResolvedConfig } from "../config";
-import type { StateId, StepEvent, StepRunner, StepSpec, StepResult } from "../types";
+import type { StepEvent, StepRunner, StepSpec, StepResult } from "../types";
 
 /** 可独立直跑的节点（文档进/文档出，自包含）：IMPLEMENT/VERIFY/GATE_MR 不在——它们的价值来自
  *  worktree 隔离/pinned 验收命令/证据交叉/门禁这套链条，拎出来即退化成普通编码 agent。 */
@@ -97,11 +97,10 @@ export function nodeInstruction(state: StandaloneState, request: string, inDir: 
   const input =
     state === "PLAN" || state === "CRITIC"
       ? `# 输入：${inDir}/design.md——先读再动手`
-      : state === "REVIEW"
-        ? inDir
-          ? `# 审查对象：${inDir}`
-          : "# 审查对象：当前工作目录的 git 未提交变更（git diff / git status 自行核实）"
-        : "";
+      : (() => {
+          if (state !== "REVIEW") return "";
+          return inDir ? `# 审查对象：${inDir}` : "# 审查对象：当前工作目录的 git 未提交变更（git diff / git status 自行核实）";
+        })();
   return [
     `# 节点任务（独立运行）：${STATE_INSTRUCTIONS[state] ?? state}`,
     request ? `# 需求：${request}` : "",
@@ -121,7 +120,7 @@ export function formatToolLine(name: string, args: unknown): string {
     const anyStr = Object.values(a).find((v) => typeof v === "string" && v.length > 0) as string | undefined;
     detail = anyStr ?? "";
   }
-  if (detail.length > 72) detail = detail.slice(0, 72) + "…";
+  if (detail.length > 72) detail = `${detail.slice(0, 72)}…`;
   return detail ? `${name} · ${detail}` : name;
 }
 
@@ -187,7 +186,7 @@ export async function runNodeCli(argv: string[], deps?: { config: ResolvedConfig
   const { applyDataRoot, resolveConfig } = await import("../config");
   const { createPiStepRunner } = await import("../agent/step-runner");
   const config = deps?.config ?? resolveConfig(process.cwd(), applyDataRoot(process.env.HOME ?? process.env.USERPROFILE ?? "."));
-  const runner = deps?.runner ?? createPiStepRunner({ models: config.models, thinkingLevels: config.thinking, stepTools: config.stepTools, persistStepSessions: config.persistStepSessions });
+  const runner = deps?.runner ?? createPiStepRunner({ models: config.models, thinkingLevels: config.thinking, stepTools: config.stepTools, resultProtocol: config.resultProtocol, persistStepSessions: config.persistStepSessions });
   const resources = deps?.resources ?? (await import("../resources")).createResourceProvider();
   console.error(`▸ ${parsed.args.state} 运行中（${resolve(parsed.args.cwd)}）…`); // 反沉默：起跑即有反馈（stderr，不污染 stdout 管道）
   const r = await runNode({ runner, resources }, { ...parsed.args, ...(paths.inDir ? { inDir: paths.inDir } : {}) }, (e) => {

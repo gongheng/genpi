@@ -4,6 +4,7 @@
 // T38：A1 验收命令强制（复合运算符审计 + pinned 覆盖）/ A2 产物存在性校验 / D6 token 用量聚合
 import { existsSync, statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { Type } from "typebox";
 import type { CommandEvidence, StepEvent, StepResult, StepRunner, StepSpec, StateId, StepRole, ThinkingLevel } from "../types";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -23,10 +24,14 @@ export interface SessionLike {
   readonly id?: string;
   /** pi 会话 id（审计索引：转录文件 <ts>_<sessionId>.jsonl）——SDK AgentSession 经 sessionManager.getSessionId() 暴露；fake 会话可省略 */
   getSessionId?(): string;
+  /** submit_result 捕获（v0.4 结构化输出）：工具协议下模型提交的结构化结果；会话不支持（fake）时省略 */
+  getCapturedSubmitResult?(): SubmitResultPayload | undefined;
+  /** 同上清场：共享会话（sessionKey）跨步复用前必须清——否则上一步结果会被下一步误消费 */
+  clearCapturedSubmitResult?(): void;
 }
 
 export type SessionFactory = (
-  opts: { cwd: string; model?: string; extensions?: InlineExtension[]; additionalExtensionPaths?: string[]; thinkingLevel?: ThinkingLevel; tools?: string[] },
+  opts: { cwd: string; model?: string; extensions?: InlineExtension[]; additionalExtensionPaths?: string[]; thinkingLevel?: ThinkingLevel; tools?: string[]; submitTool?: boolean },
 ) => Promise<SessionLike>;
 
 /** pi 扩展（内联工厂形态，签名与 pi ExtensionAPI 一致）。 */
@@ -37,6 +42,68 @@ const LEAN_TOOLS = ["read", "grep", "find", "ls", "write", "edit"];
 const LEAN_STATES = new Set<string>(["CLARIFY", "DESIGN", "CRITIC", "RESEARCH", "PRD", "PLAN"]);
 
 let testFactory: SessionFactory | null = null;
+
+// ---------- v0.4 结构化输出：submit_result 工具协议（yaml 文本解析的退役路径；双轨灰度缺省 auto） ----------
+
+/** submit_result 工具提交的结果形状（schema 校验后仍防御性收敛——不信任输入的同款纪律）。 */
+export interface SubmitResultPayload {
+  ok: boolean;
+  summary: string;
+  artifacts: string[];
+  evidence: { command: string; exitCode: number; outputTail: string }[];
+}
+
+export const SUBMIT_RESULT_TOOL_NAME = "submit_result";
+
+/** 结果 schema（与 pi-schema 同一 typebox 实例 1.3.27）：字段类型/形状在参数校验层即被拒——
+ *  此前 yaml 手写解析器的引号去壳/块标量类回归（⑲⑳）从协议层消失；evidence 纪律随 description 进系统提示。
+ *  协议迁移不改变不变量：evidence 与真实 bash 执行的交叉校验（契约 4）照常生效。 */
+export const SUBMIT_RESULT_SCHEMA = Type.Object(
+  {
+    ok: Type.Boolean({ description: "本步状态任务是否成功完成" }),
+    summary: Type.String({ description: "一句话结论" }),
+    artifacts: Type.Array(Type.String(), { description: "本步产物相对路径数组，无则空数组" }),
+    evidence: Type.Array(
+      Type.Object({
+        command: Type.String({ description: "本步用 bash 真实逐条执行的命令（用 read 查看文件不算执行；探索性复合命令不要写进 evidence）" }),
+        exitCode: Type.Integer({ description: "该命令的真实 exit code" }),
+        outputTail: Type.String({ description: "末尾输出摘录" }),
+      }),
+      { description: "evidence 只能包含本步真实逐条执行的命令" },
+    ),
+  },
+  { additionalProperties: false },
+);
+
+type PiModule = typeof import("@earendil-works/pi-coding-agent");
+
+/** submit_result 工具定义（经 pi.defineTool 保证 TSchema 类型同一性；每会话实例闭包捕获）。 */
+export function createSubmitResultTool(pi: PiModule, onSubmit: (payload: SubmitResultPayload) => void) {
+  return pi.defineTool({
+    name: SUBMIT_RESULT_TOOL_NAME,
+    label: "步骤结果",
+    description:
+      "提交本步骤的结果（唯一结果出口，完成后调用一次）：ok=本步状态任务是否成功；summary=一句话结论；artifacts=本步产物相对路径数组；evidence=本步用 bash 真实逐条执行的命令证据（read 查看文件不算执行）",
+    parameters: SUBMIT_RESULT_SCHEMA,
+    execute: async (_toolCallId, params) => {
+      onSubmit(params as SubmitResultPayload);
+      return { content: [{ type: "text", text: "已记录，本步结束" }], details: undefined };
+    },
+  });
+}
+
+/** 工具载荷 → StepResult（纯函数测试面）。 */
+export function submitResultToStepResult(p: SubmitResultPayload): StepResult {
+  return {
+    ok: p.ok === true,
+    summary: typeof p.summary === "string" && p.summary.trim() ? p.summary.trim() : "（无摘要）",
+    artifacts: Array.isArray(p.artifacts) ? p.artifacts.filter((a): a is string => typeof a === "string") : [],
+    evidence: Array.isArray(p.evidence)
+      ? p.evidence.filter((e) => e && typeof e.command === "string").map((e) => ({ command: e.command, exitCode: e.exitCode, outputTail: typeof e.outputTail === "string" ? e.outputTail : "" }))
+      : [],
+    protocol: "tool",
+  };
+}
 
 /** 测试注入：替换会话工厂；传 null 还原真实工厂。 */
 export function setSessionFactoryForTest(f: SessionFactory | null): void {
@@ -130,19 +197,34 @@ function buildSessionFactory(runnerOpts: { persistStepSessions?: boolean } = {})
     const resolved = pi.resolveCliModel({ cliModel: opts.model, modelRuntime: services.modelRuntime });
     model = resolved.model; // 解析失败/无凭证回落全局默认
   }
+  // v0.4 结构化输出：submit_result 每会话实例闭包捕获（customTools 是会话级选项，不进 services 缓存——
+  // 同 cwd 共享 services 时各会话各持一份工具实例，捕获互不串扰；共享会话 sessionKey 的跨步清场由 run() 在 prompt 前调 clear）
+  let captured: SubmitResultPayload | undefined;
+  const customTools = opts.submitTool ? [createSubmitResultTool(pi, (p) => { captured = p; })] : undefined;
   const { session } = await pi.createAgentSessionFromServices({
     services,
     // 持久化可关（自审四遍）：缺省沿用「供审计」落盘；persistStepSessions=false 用内存会话——genpi 自身从不读转录
     // （/genpi log 读 phase-history），无消费方的持久化是纯磁盘成本；审计靠台账，sessionId 索引不受影响
     sessionManager: runnerOpts.persistStepSessions === false ? pi.SessionManager.inMemory() : pi.SessionManager.create(opts.cwd),
     ...(model ? { model: model as never } : {}),
+    ...(customTools ? { customTools } : {}),
   });
   // T39：注册是 defaultActive:false——显式激活（增量，不动其余工具集）
   session.setActiveToolsByName([...session.getActiveToolNames(), "codemode"]);
   // SAFETY: SDK AgentSession 结构满足 SessionLike（prompt/subscribe/getLastAssistantText/dispose/abort），
   // 历史验证于 step-runner 测试——双 cast 仅抹平 SDK 类型参数差异，运行时形状一致。
   // sessionId 经 sessionManager 暴露（AgentSession 无 id 属性）——收进 StepResult 供引擎落 run.sessionIds（审计索引）
-  return Object.assign(session as unknown as SessionLike, { getSessionId: () => session.sessionManager.getSessionId() });
+  return Object.assign(session as unknown as SessionLike, {
+    getSessionId: () => session.sessionManager.getSessionId(),
+    ...(opts.submitTool
+      ? {
+          getCapturedSubmitResult: () => captured,
+          clearCapturedSubmitResult: () => {
+            captured = undefined;
+          },
+        }
+      : {}),
+  });
   };
 }
 
@@ -165,10 +247,15 @@ export interface PiStepRunnerOptions {
   extensions?: InlineExtension[];
   /** 额外扩展文件路径（此外仍有三层自动发现）。 */
   additionalExtensionPaths?: string[];
+  /** 步骤结果协议（v0.4 结构化输出）：yaml=旧行为（末尾 yaml 块文本解析）；tool/auto=注册 submit_result 工具，
+   *  提示工具提交，模型未调工具时回退 yaml 解析（同一语义两种承载，不新增故障面）。缺省 auto。 */
+  resultProtocol?: "tool" | "yaml" | "auto";
 }
 
 export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
   const ownFactory = buildSessionFactory({ persistStepSessions: opts.persistStepSessions }); // 每 runner 独立：services 缓存随 runner 生命周期，不跨 runner 共享（自审修正）
+  // v0.4 结果协议：yaml=纯文本解析（工具不注册）；tool/auto=注册 submit_result（提示工具提交，未捕获时回退 yaml 解析）
+  const toolProtocol = opts.resultProtocol !== "yaml";
   let active: SessionLike | null = null;
   let aborting = false;
   // 契约 47：sessionKey → 共享会话缓存（LRU 封顶 4，防长驻进程内存膨胀；淘汰即 dispose）
@@ -199,6 +286,7 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
           additionalExtensionPaths: opts.additionalExtensionPaths,
           thinkingLevel: (spec.role && opts.thinkingLevels?.[spec.role]) || undefined,
           tools: opts.stepTools === "lean" && LEAN_STATES.has(spec.state) ? LEAN_TOOLS : undefined,
+          submitTool: toolProtocol,
         });
         if (spec.sessionKey) {
           sessionCache.set(spec.sessionKey, session);
@@ -270,7 +358,9 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
         });
         let text = "";
         try {
-          await session.prompt(composePrompt(spec));
+          // 共享会话（sessionKey）跨步清场：上一步的 submit_result 捕获必须丢弃——否则下一步模型未调工具时会误消费旧结果
+          if (toolProtocol) session.clearCapturedSubmitResult?.();
+          await session.prompt(composePrompt(spec, toolProtocol ? "tool" : "yaml"));
         } catch (e) {
           if (aborting) {
             // 契约 19：用户中断不扣 budget，run 转 stopped 可续跑
@@ -289,7 +379,10 @@ export function createPiStepRunner(opts: PiStepRunnerOptions = {}): StepRunner {
         }
         text = session.getLastAssistantText() ?? ""; // 无 assistant 文本（极早期中断等）按空处理：优雅 fail 而非崩
         for (const q of extractQuestions(text)) onEvent({ type: "question", text: q });
-        const parsed = parseResult(text);
+        // v0.4 结果协议：首选 submit_result 工具捕获；未捕获（模型不支持工具/忘了调）回退 yaml 文本解析——
+        // 同一语义两种承载，协议实际形态落 StepResult.protocol（引擎入 phase-history，fallback 率可观测）
+        const captured = toolProtocol ? session.getCapturedSubmitResult?.() : undefined;
+        const parsed = { ...(captured ? submitResultToStepResult(captured) : parseResult(text)), protocol: (captured ? "tool" : "yaml") as "tool" | "yaml" };
         const usage = usageIn + usageOut > 0 ? { input: usageIn, output: usageOut } : undefined;
         // T38/A2：自报产物存在性机器校验（两阶段 done 产物侧）——缺失即 fail，不进门禁
         const artCheck = checkArtifacts(parsed.artifacts, spec.artifactRoots ?? [spec.workingDir]);
@@ -462,25 +555,31 @@ export function toolDetail(args: unknown): string {
 }
 
 /** prompt 组装：常驻约束 + 方法论 + 状态任务 + 结构化输出要求。 */
-export function composePrompt(spec: StepSpec): string {
+export function composePrompt(spec: StepSpec, protocol: "tool" | "yaml" = "yaml"): string {
+  const yamlExample = [
+    "```yaml",
+    "ok: true   # 或 false",
+    "summary: 一句话结论",
+    'artifacts: ["design.md"]   # 本步产物相对路径，无则 []',
+    "evidence:",
+    "  - command: npm test",
+    "    exitCode: 0",
+    "    outputTail: 末尾输出摘录",
+    "```",
+  ];
+  // v0.4 结构化输出：tool 协议首选 submit_result 工具（schema 校验）；yaml 块保留为不可调工具时的回退承载（双轨灰度）
+  const resultReq = protocol === "yaml"
+    ? ["完成后必须以如下 yaml 代码块结尾（最后一块、三个反引号包裹）：", ...yamlExample]
+    : [
+        "完成后必须调用 submit_result 工具提交结果：ok（本步状态任务是否成功）/ summary（一句话结论）/ artifacts（本步产物相对路径数组，无则 []）/ evidence（本步用 bash 真实逐条执行的命令证据——read 查看文件不算执行；每条含 command/exitCode/outputTail）。",
+        "若无法调用工具，则以如下 yaml 代码块结尾（最后一块、三个反引号包裹）：",
+        ...yamlExample,
+      ];
   return [
     spec.preamble,
     ...spec.methodology.map((m) => `---\n${m}`),
     `# 当前任务\n${spec.instruction}`,
-    [
-      "# 输出要求",
-      "完成后必须以如下 yaml 代码块结尾（最后一块、三个反引号包裹）：",
-      "```yaml",
-      "ok: true   # 或 false",
-      "summary: 一句话结论",
-      'artifacts: ["design.md"]   # 本步产物相对路径，无则 []',
-      "evidence:",
-      "  - command: npm test",
-      "    exitCode: 0",
-      "    outputTail: 末尾输出摘录",
-      "```",
-      "需要向用户提问时，用单独一行并以 ❓ 开头。",
-    ].join("\n"),
+    [...resultReq, "需要向用户提问时，用单独一行并以 ❓ 开头。"].join("\n"),
   ]
     .filter(Boolean)
     .join("\n\n");

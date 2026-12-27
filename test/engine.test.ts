@@ -1955,7 +1955,7 @@ describe("回合内插话（交互升级：steer 直注优先，边界队列兜�
     expect(engine.steer(runId, "中途改方向")).toBe(true);
     expect(steerCalls).toHaveLength(1);
     expect(steerCalls[0]).toContain("中途改方向");
-    expect(steerCalls[0]).toContain("yaml 结果块"); // StepResult 协议保护：重申结果块
+    expect(steerCalls[0]).toContain("按原约定提交结果"); // StepResult 协议保护：重申 ok/summary/artifacts/evidence（v0.4 协议中性：工具/yaml 双承载）
     release();
     await p;
     expect(inner.calls[0].instruction).not.toContain("用户新指示"); // 直注不经指令面
@@ -1978,5 +1978,29 @@ describe("回合内插话（交互升级：steer 直注优先，边界队列兜�
     const withSteer = w.runner.calls.find((c) => c.instruction.includes("# 用户新指示（steering）"));
     expect(withSteer).toBeTruthy();
     expect(withSteer!.instruction).toContain("补充一点：注意时区");
+  });
+});
+
+describe("结果协议落史（v0.4 结构化输出）", () => {
+  it("① StepResult.protocol 落 phase-history（step_ok/step_fail），fallback 率可观测", async () => {
+    const w = makeWorld((spec) => {
+      if (spec.state === "PLAN") {
+        const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+        writeFileSync(join(runDir, "tasks.md"), "# 任务\n- [ ] T1 加字段\n");
+        return { result: { ...ok(["tasks.md"]), protocol: "tool" as const } };
+      }
+      if (spec.state === "IMPLEMENT") return { result: { ...ok([]), protocol: "yaml" as const } };
+      return { result: { ...ok(), protocol: "tool" as const } };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", "定时发布");
+    await engine.decide(runId, { kind: "approve" }); // GATE_REQ
+    await engine.decide(runId, { kind: "approve" }); // GATE_DESIGN
+    await engine.decide(runId, { kind: "approve" }); // GATE_MR
+    const history = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+    const events = history.split("\n").filter(Boolean).map((l) => JSON.parse(l) as { event: string; protocol?: string });
+    const protocols = events.filter((e) => e.protocol).map((e) => `${e.event}:${e.protocol}`);
+    expect(protocols).toContain("step_ok:tool"); // PLAN
+    expect(protocols).toContain("step_ok:yaml"); // IMPLEMENT
   });
 });

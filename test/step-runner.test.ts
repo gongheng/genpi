@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bashExecResult, cachedServices, checkArtifacts, composePrompt, createPiStepRunner, crossCheckEvidence, extractQuestions, masksExitCode, parseResult, setSessionFactoryForTest, toolDetail, type SessionLike } from "../src/agent/step-runner";
+import { bashExecResult, cachedServices, checkArtifacts, composePrompt, createPiStepRunner, crossCheckEvidence, extractQuestions, masksExitCode, parseResult, setSessionFactoryForTest, submitResultToStepResult, toolDetail, type SessionLike } from "../src/agent/step-runner";
 import type { CommandEvidence, StepSpec } from "../src/types";
 
 function fakeSession(finalText: string, opts: { deltas?: string[]; id?: string; streamEvents?: { type: string; delta?: string; toolCall?: { name?: string; arguments?: unknown } }[]; toolEvents?: unknown[] } = {}): SessionLike {
@@ -616,6 +616,97 @@ describe("回合内插话（交互升级：trySteer）", () => {
       expect(cleared).toHaveLength(1);
       expect(aborted).toHaveLength(1);
       expect(prompted).toBe(true);
+    } finally {
+      setSessionFactoryForTest(null);
+    }
+  });
+});
+
+describe("submit_result 工具协议（v0.4 结构化输出，双轨灰度）", () => {
+  const payload = {
+    ok: true,
+    summary: "验证通过",
+    artifacts: [], // 产物校验是另一道机器校验：本组聚焦协议捕获，非空 artifacts 会先于证据校验拦截
+    evidence: [{ command: "npm test", exitCode: 0, outputTail: "3 passed" }],
+  };
+
+  it("① submitResultToStepResult 映射与防御性收敛", () => {
+    const r = submitResultToStepResult(payload);
+    expect(r).toMatchObject({ ok: true, summary: "验证通过", protocol: "tool" });
+    expect(r.evidence).toEqual([{ command: "npm test", exitCode: 0, outputTail: "3 passed" }]);
+    const dirty = submitResultToStepResult({ ok: false, summary: "  ", artifacts: ["a", 42 as never], evidence: [{ command: "x", exitCode: 1, outputTail: "" }, null as never] });
+    expect(dirty.ok).toBe(false);
+    expect(dirty.summary).toBe("（无摘要）");
+    expect(dirty.artifacts).toEqual(["a"]); // 非字符串项剔除
+    expect(dirty.evidence).toHaveLength(1); // null 项剔除
+    expect(submitResultToStepResult({ ...payload, artifacts: ["tasks.md"] }).artifacts).toEqual(["tasks.md"]);
+  });
+
+  it("② composePrompt：tool 协议首选 submit_result 且保留 yaml 回退承载；yaml 协议纯 yaml（缺省不变）", () => {
+    const tool = composePrompt({ ...spec }, "tool");
+    expect(tool).toContain("submit_result 工具");
+    expect(tool).toContain("若无法调用工具");
+    expect(tool).toContain("```yaml"); // 回退承载仍在
+    expect(composePrompt({ ...spec })).toContain("完成后必须以如下 yaml 代码块结尾"); // 缺省=旧行为（测试④钉）
+    expect(composePrompt({ ...spec }, "yaml")).not.toContain("submit_result");
+  });
+
+  it("③ 工具捕获优先：captured → StepResult 直接结算（protocol=tool），不再依赖 yaml 解析；prompt 前清场防共享会话串步", async () => {
+    let cleared = 0;
+    const s = Object.assign(fakeSession("模型忘了写 yaml 块", {}), {
+      getCapturedSubmitResult: () => payload,
+      clearCapturedSubmitResult: () => {
+        cleared += 1;
+      },
+    }) as SessionLike;
+    setSessionFactoryForTest(async () => s);
+    try {
+      const result = await createPiStepRunner().run(spec, () => {});
+      expect(result).toMatchObject({ ok: true, summary: "验证通过", protocol: "tool" });
+      expect(cleared).toBe(1); // prompt 前 clear：共享会话（sessionKey）上一步结果不串步
+    } finally {
+      setSessionFactoryForTest(null);
+    }
+  });
+
+  it("④ 未捕获回退 yaml（protocol=yaml）；resultProtocol=yaml 不请求 submitTool 且捕获被忽略", async () => {
+    const seen: (undefined | boolean)[] = [];
+    const yamlText = "```yaml\nok: true\nsummary: 完成\nartifacts: []\nevidence: []\n```";
+    // ④a auto（缺省）：会话无捕获方法 → yaml 解析
+    const s = fakeSession(yamlText, {});
+    setSessionFactoryForTest(async (o) => {
+      seen.push(o.submitTool);
+      return s;
+    });
+    try {
+      const r1 = await createPiStepRunner().run(spec, () => {});
+      expect(r1.protocol).toBe("yaml");
+      expect(seen[0]).toBe(true); // auto：submitTool 请求开启
+      // ④b 显式 yaml：不请求工具；会话即便有捕获也忽略
+      const s2 = Object.assign(fakeSession(yamlText, {}), { getCapturedSubmitResult: () => payload }) as SessionLike;
+      setSessionFactoryForTest(async (o) => {
+        seen.push(o.submitTool);
+        return s2;
+      });
+      const r2 = await createPiStepRunner({ resultProtocol: "yaml" }).run(spec, () => {});
+      expect(r2).toMatchObject({ ok: true, summary: "完成", protocol: "yaml" });
+      expect(seen[1]).toBe(false); // yaml 协议：submitTool 关闭
+    } finally {
+      setSessionFactoryForTest(null);
+    }
+  });
+
+  it("⑤ 证据纪律不随协议迁移：工具提交的 evidence 仍与真实 bash 执行交叉校验（伪造拦截）", async () => {
+    const s = Object.assign(fakeSession("", {}), {
+      getCapturedSubmitResult: () => ({ ...payload, evidence: [{ command: "npm test", exitCode: 0, outputTail: "3 passed" }] }),
+      clearCapturedSubmitResult: () => {},
+    }) as SessionLike;
+    setSessionFactoryForTest(async () => s);
+    try {
+      const events: unknown[] = [];
+      const r = await createPiStepRunner().run({ ...spec, state: "VERIFY" }, (e) => events.push(e));
+      expect(r.ok).toBe(false); // 自报 npm test 无真实执行 → 证据无法机器复核
+      expect(r.summary).toContain("无法机器复核");
     } finally {
       setSessionFactoryForTest(null);
     }

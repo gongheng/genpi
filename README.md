@@ -60,7 +60,7 @@ genpi                    # 打开聊天式 TUI，直接描述需求即可
 
 genpi --resume <runId>   # 从台账恢复中断的循环
 genpi runs                # 列出台账 run（可续跑在前；--active 只列可续跑）——runId 由此获取
-genpi stats [--json]      # 台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量
+genpi stats [--json]      # 台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量/路由校准（分歧·判源·延迟）
 genpi --demo-run         # 无模型演示模式
 ```
 
@@ -72,6 +72,7 @@ genpi --demo-run         # 无模型演示模式
 - **未完循环用户主导（v1.7）**：打开 genpi 始终新鲜开始（`/new` 同样干净）；检测到未完成循环仅一行提示——回「继续」续跑、`/genpi-stop` 放弃（搁置 run 真丢弃）、无活跃 run 时直接输入新需求照常开跑；`--resume <runId>` 可指定恢复。
 - **run 队列（v2.7 契约 33）**：run 进行中想再丢一个需求？运行/门禁期输入 `1-5 <需求>` 即**入队**（前缀=明确意志；无前缀文本仍是 steering）——当前 run 终态后自动串行接续，不自动搁置旧 run（成果与可续跑性不丢）。worktree 隔离互不干扰、单活跃锁不破（队列只把开始时刻推后）；路由结果随队快照，消费时零路由成本。`/genpi-queue` 查看、`/genpi-queue drop <序号>` 移除；持久化 `.genpi/queue.json`（进程重启不丢，重开仅提示不自动跑）。ACP 前端暂不消费队列（v2.7 仅 TUI）。
 - **台账统计（v2.7 契约 34）**：`genpi stats [--json]` 从台账聚合「纪律有值」的实测数字——首验通过率（VERIFY 零失败即过）/ DEBUG 诊断介入次数 / 门禁开·批·打回·终止·自动 / 失败步与 budget 耗尽停 run / done 平均时长（墙钟含跨会话空闲）/ token 用量。纯读 run.json + phase-history，零新写入口；个别 run 历史损坏按空统计不致失败。
+- **结构化输出 + 启发式分层（v0.4）**：路由分类经 **classify 工具调用**提交（TypeBox 枚举 schema，非法 path/tier 在参数校验层即被拒；模型不调工具回退文本解析）；步骤结果经 **submit_result 工具**提交（`.genpi/config.json` 设 `"resultProtocol": "yaml"` 可回退纯 yaml 解析，缺省 auto 双轨——实际形态落 phase-history 的 protocol 字段，`genpi stats` 可观测）；启发式分层定责——验收/复现/chore/T2 关键词是**确定性证据**（模型不得否决，OR/maxTier/强降 t0 语义不变），路径关键词降为**仅兑底**且带语言门（中文规则不再误伤英文请求，EN 词表补齐）；soft 层与模型路径分歧落 routing.jsonl `conflictWith` 字段，`genpi stats` 路由校准报表给出分歧明细（`heuristic→model ×N`）与模型延迟均值——校准闭环的数据源。
 - **GATE 门禁（机器强制，聊天命令驱动）**：阶段完成时聊天流出现紧凑门禁块（审批对象 + 行数，不刷产物正文），回复 `a` 批准 / `c <修改意见>` 要求修改 / `r` 终止 / `s` 搁置稍后（run 转 stopped 可续）/ `p` 按需预览——必须打字+回车，不会误触；未决引擎不推进。GATE_MR 门禁块默认显示批准后果（推送 → 建 PR → 自动合并；T2/大变更追加风险标注）。Ctrl-C 按 pi 惯例双击退出，台账实时落盘。运行中插话有回显确认（↪ 已记录，下一步生效）；多问 ❓ 合并为编号清单可一次作答（逐行/分段按序对应）。
 - **设计评审 agent（契约 35，节点制衡）**：feature 链 DESIGN 之后新增 CRITIC——`reviewer` 角色的独立会话对照需求逐条核对 design.md（覆盖矩阵：需求要点 ↔ 设计对应；阻断项：不解决就不能进计划的问题），产出 `critic.md`（节校验同 design.md 机制，缺节不放行）。**有未解决阻断项 = 引擎自动打回 DESIGN**（阻断清单注入重试指令，模型不再盲改；受 `gateChangeBudget` 上限防死循环，超限转 stopped 可续）；`gates.design:"critic"` 时通过即自动批准（T2 高风险仍人审，门禁块可见「critic 已通过」）。放行决定仍由引擎代码按策略执行——「模型无权自我放行」不变量不破，critic 只是又一个被机器校验产出的 agent。
 - **节点出口（契约 36，P3）**：`genpi node <STATE> [需求] [--in <路径>] [--out <目录>] [--strict] [--cd <目录>]` 把单个流程节点当**独立 agent** 用——`CLARIFY/DESIGN/PLAN/REVIEW/RESEARCH/CRITIC` 文档进/文档出自包含；不建 run、无门禁、无台账、零打扰。`PLAN/CRITIC` 须 `--in` 指向 design.md（所在目录或文件）；`--strict` 开产物节校验（exit 3）。角色模型、方法论、证据校验与引擎同一条执行路径（各司其职不打折），丢的只是台账/门禁/预算——换来可被 ORCA/Zed 等外部管理器当普通 agent 调度的单点能力。IMPLEMENT/VERIFY/GATE_MR 不开放直跑（价值来自 worktree/验收命令/证据/门禁这套链条，拎出即退化）。ACP 同形态：`genpi acp --node <STATE>` 把节点注册成**单节点 ACP agent**（每个输入执行一次该节点，流式输出），Zed agent_servers 可按节点注册多个：`"genpi-review": { "command": "/绝对路径/genpi", "args": ["acp", "--node", "REVIEW"] }`。
@@ -153,7 +154,7 @@ Agent Panel 新建线程、agent 选 `genpi`，直接描述需求即可。交互
 
 ```text
 <项目根>/.genpi/
-├── config.json              # 可选：mrTarget / branchPrefix / worktreeDir / worktreeSetup / budget / models（implementer/reviewer/router）/ gates（契约 32 门禁策略）
+├── config.json              # 可选：mrTarget / branchPrefix / worktreeDir / worktreeSetup / budget / models（implementer/reviewer/router）/ gates（契约 32 门禁策略）/ resultProtocol（tool/yaml/auto，步骤结果协议）
 └── runs/<runId>/            # design.md · tasks.md · run.json · phase-history.jsonl
 ```
 
