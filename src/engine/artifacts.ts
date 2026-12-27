@@ -10,7 +10,7 @@
 //   （「技术方案（含数据流）」「技术方案 v2」）。子串匹配会让「方案对比」「背景调查」「引用格式说明」蒙混过关。
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { StateId, Tier } from "../types";
+import type { CriticVerdict, StateId, Tier } from "../types";
 
 /** 必需节：可接受的节名（首个为 label）+ 缺陷说明用标签（与方法论措辞一致，避免契约漂移） */
 interface RequiredSection {
@@ -20,11 +20,12 @@ interface RequiredSection {
   readonly label: string;
 }
 
-export type ArtifactFile = "design.md" | "conclusion.md" | "prd.md";
+export type ArtifactFile = "design.md" | "conclusion.md" | "prd.md" | "critic.md";
 
 /** 状态 → 产物文档 */
 export const ARTIFACT_FILE: Partial<Record<StateId, ArtifactFile>> = {
   DESIGN: "design.md",
+  CRITIC: "critic.md",
   RESEARCH: "conclusion.md",
   PRD: "prd.md",
 };
@@ -40,6 +41,10 @@ const SECTIONS: Record<ArtifactFile, RequiredSection[]> = {
     { names: ["结论"], label: "结论" },
     { names: ["依据"], label: "依据" },
     { names: ["引用清单", "引用"], label: "引用清单" },
+  ],
+  "critic.md": [
+    { names: ["覆盖矩阵", "矩阵"], label: "覆盖矩阵" },
+    { names: ["阻断项"], label: "阻断项" },
   ],
   "prd.md": [
     { names: ["背景与目标", "背景"], label: "背景与目标" },
@@ -113,6 +118,55 @@ export function missingSections(file: ArtifactFile, md: string, tier?: Tier): st
 /** 缺陷文案（注入重试指令 + run_warning + phase-history 三处同措辞） */
 export function defectText(file: ArtifactFile, missing: string[]): string {
   return `${file} 缺少必需节：${missing.join("、")}（按方法论节结构补齐，节用 markdown 标题书写）`;
+}
+
+/** 节正文提取（阻断项裁决用）：命中 names 的节标题（H2~H6）到下一个不深于它的标题之间；围栏内容已剔除 */
+function sectionBody(md: string, names: readonly string[]): string | null {
+  const lines = stripFences(md).split("\n");
+  let capturing = false;
+  let level = 0;
+  const out: string[] = [];
+  for (const l of lines) {
+    if (HEADING.test(l)) {
+      const cur = (l.match(/^#{2,6}/)?.[0] ?? "#").length;
+      const h = normalizeHeading(l.replace(HEADING_PREFIX, ""));
+      if (capturing && cur <= level) break;
+      if (!capturing && headingMatches(h, names)) {
+        capturing = true;
+        level = cur;
+        continue;
+      }
+    }
+    if (capturing) out.push(l);
+  }
+  return capturing ? out.join("\n") : null;
+}
+
+/** critic 裁决解析（契约 35，纯函数）：「阻断项」节含未勾选 `- [ ]` 行 = blocked；否则 pass；节缺失 = undefined */
+export function criticVerdictFrom(md: string): CriticVerdict | undefined {
+  const body = sectionBody(md, ["阻断项"]);
+  if (body === null) return undefined;
+  return body.split("\n").some((l) => /^\s*[-*]\s+\[ \]\s+\S/.test(l)) ? "blocked" : "pass";
+}
+
+/** 读运行目录 critic.md 的裁决；文件缺失 → undefined（策略 critic 时降级人工门禁，宁误人不误放） */
+export function readCriticVerdict(runDir: string): CriticVerdict | undefined {
+  const p = join(runDir, "critic.md");
+  if (!existsSync(p)) return undefined;
+  return criticVerdictFrom(readFileSync(p, "utf8"));
+}
+
+/** 阻断项清单（注入 DESIGN 重试指令，模型不再盲改）：未勾选行的描述文本 */
+export function criticBlockedItems(runDir: string): string[] {
+  const p = join(runDir, "critic.md");
+  if (!existsSync(p)) return [];
+  const body = sectionBody(readFileSync(p, "utf8"), ["阻断项"]);
+  if (body === null) return [];
+  return body
+    .split("\n")
+    .filter((l) => /^\s*[-*]\s+\[ \]\s+\S/.test(l)) // 只取未勾选项；已解决的 [x] 不再回注 DESIGN
+    .map((l) => l.replace(/^\s*[-*]\s+\[ \]\s*/, "").trim())
+    .filter((l) => l.length > 0);
 }
 
 /** 产物文档节校验（契约 27）：产物状态完成后调用。

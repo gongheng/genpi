@@ -913,7 +913,7 @@ describe("IMPLEMENT 逐任务循环", () => {
     });
     const runId = await new LoopEngine(w.deps).start("feature", w.request); // 停在 GATE_DESIGN
     const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { sessionIds: string[] };
-    expect(rec.sessionIds).toEqual(["sid-clarify-1", "sid-clarify-2", "sid-design"]); // 发生序，无重复
+    expect(rec.sessionIds).toEqual(["sid-clarify-1", "sid-clarify-2", "sid-design", "sid-shared"]); // 发生序，无重复（CRITIC 与后续态共用 sid-shared）
     const w2 = makeWorld(() => ({ result: { ...fail, sessionId: "sid-fail" } })); // 失败步也收：审计不依赖成败
     const rid2 = await new LoopEngine(w2.deps).start("research", "失败也索引"); // 单步失败→budget 耗尽 stopped
     const rec2 = JSON.parse(readFileSync(join(w2.projectRoot, ".genpi", "runs", rid2, "run.json"), "utf8")) as { sessionIds: string[]; status: string };
@@ -1495,3 +1495,117 @@ describe("防死循环加固（2026-12-27 审查）", () => {
     expect(run.setupFailures).toBeUndefined();
   });
 });
+
+describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
+  const CRITIC_PASS = "# 评审\n## 覆盖矩阵\n| 要点 | 对应 |\n## 阻断项\n无\n";
+  const CRITIC_BLOCKED = "# 评审\n## 覆盖矩阵\n| 要点 | 对应 |\n## 阻断项\n- [ ] 补时区设计\n- [x] 已修的项\n";
+  const writeCritic = (spec: StepSpec, md: string) => writeFileSync(join(spec.artifactRoots?.[0] ?? "", "critic.md"), md);
+
+  it("㊻ CRITIC 上链（t1）：reviewer 角色 + 评审指令；节点角色化 P1 各态各角色；无 critic.md 时降级人工门禁", async () => {
+    const w = makeWorld((spec) => {
+      if (spec.state === "VERIFY") return { result: ok([], [{ command: "npm test", exitCode: 0, outputTail: "3 passed" }]) };
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request); // 停在 GATE_DESIGN
+    const roles = Object.fromEntries(w.runner.calls.map((c) => [c.state, c.role]));
+    expect(roles).toMatchObject({ CLARIFY: "clarifier", DESIGN: "designer", CRITIC: "reviewer" }); // P1 节点角色化
+    const critic = w.runner.calls.find((c) => c.state === "CRITIC")!;
+    expect(critic.instruction).toContain("覆盖矩阵");
+    expect(w.deps.resources.byState("CRITIC")).toEqual(["方法论:CRITIC"]); // 资源已接线
+    // 缺省策略（design=always）下评审不自动放行：GATE_DESIGN 仍人审
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_DESIGN" });
+    const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+    expect(hist).toContain('"event":"critic_done"'); // 无裁决也落史（critic.md 缺失）
+    expect(hist).toContain("critic.md 缺失或无阻断项节");
+    await engine.decide(runId, { kind: "approve" });
+    const roles2 = Object.fromEntries(w.runner.calls.map((c) => [c.state, c.role]));
+    expect(roles2).toMatchObject({ PLAN: "planner", IMPLEMENT: "implementer", REVIEW: "reviewer", VERIFY: "verifier" });
+    await engine.decide(runId, { kind: "approve" });
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+  });
+
+  it("㊼ design=critic：通过即自动批准——唯一人工门是 GATE_MR；gate_auto 落史", async () => {
+    const w = makeWorld((spec) => {
+      if (spec.state === "CRITIC") {
+        writeCritic(spec, CRITIC_PASS);
+        return { result: ok(["critic.md"]) };
+      }
+      if (spec.state === "VERIFY") return { result: ok([], [{ command: "npm test", exitCode: 0, outputTail: "3 passed" }]) };
+      return { result: ok() };
+    }, "加定时发布", { config: { gates: { design: "critic" } } });
+    const runId = await new LoopEngine(w.deps).start("feature", w.request);
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_MR" }); // 直达 MR 门
+    expect(w.events.filter((e) => e.type === "gate_opened")).toHaveLength(1); // GATE_DESIGN 未开门
+    const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+    expect(hist).toContain('"event":"gate_auto"');
+    expect(hist).toContain("gates.design=critic 且 critic 通过");
+    await engineDecide(w, runId);
+    expect(w.events.at(-1)).toMatchObject({ type: "run_done" });
+  });
+
+  it("㊽ critic 阻断：引擎打回 DESIGN 携阻断清单（有界），第二轮通过后放行；超上限转 stopped", async () => {
+    // a) 打回一轮后通过
+    const w = makeWorld((spec, n) => {
+      if (spec.state === "CRITIC") {
+        writeCritic(spec, n === 1 ? CRITIC_BLOCKED : CRITIC_PASS);
+        return { result: ok(["critic.md"]) };
+      }
+      if (spec.state === "VERIFY") return { result: ok([], [{ command: "npm test", exitCode: 0, outputTail: "3 passed" }]) };
+      return { result: ok() };
+    }, "加定时发布", { config: { gates: { design: "critic" } } });
+    const runId = await new LoopEngine(w.deps).start("feature", w.request);
+    const designCalls = w.runner.calls.filter((c) => c.state === "DESIGN");
+    expect(designCalls).toHaveLength(2); // 打回真重跑
+    expect(designCalls[1].instruction).toContain("设计评审阻断项");
+    expect(designCalls[1].instruction).toContain("补时区设计"); // 阻断项原文注入（已勾选 [x] 项不回注）
+    expect(designCalls[1].instruction).not.toContain("已修的项");
+    expect(w.events.some((e) => e.type === "run_warning" && (e as { note: string }).note.includes("设计评审未通过"))).toBe(true);
+    const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+    expect(hist).toContain('"event":"critic_blocked"');
+    expect(hist).toContain('"event":"gate_auto"'); // 第二轮通过后自动放行
+    expect(w.events.filter((e) => e.type === "gate_opened")).toHaveLength(1); // 仍只有 GATE_MR
+
+    // b) 每轮都阻断 + gateChangeBudget=1：第二次阻断超上限 → stopped 可续
+    const w2 = makeWorld((spec) => {
+      if (spec.state === "CRITIC") {
+        writeCritic(spec, CRITIC_BLOCKED);
+        return { result: ok(["critic.md"]) };
+      }
+      return { result: ok() };
+    }, "加定时发布", { config: { gates: { design: "critic" }, gateChangeBudget: 1 } });
+    const rid2 = await new LoopEngine(w2.deps).start("feature", w2.request);
+    const rec2 = JSON.parse(readFileSync(join(w2.projectRoot, ".genpi", "runs", rid2, "run.json"), "utf8")) as { status: string };
+    expect(rec2.status).toBe("stopped");
+    expect(w2.events.some((e) => e.type === "run_stopped" && (e as { reason: string }).reason.includes("设计评审打回已达上限"))).toBe(true);
+    const hist2 = readFileSync(join(w2.projectRoot, ".genpi", "runs", rid2, "phase-history.jsonl"), "utf8");
+    expect(hist2).toContain('"event":"gate_change_cap"');
+  });
+
+  it("㊾ design=critic + T2：评审通过仍人审（风险分级只升不降）；人审时知道 critic 结论", async () => {
+    const w = makeWorld((spec) => {
+      if (spec.state === "CRITIC") {
+        writeCritic(spec, CRITIC_PASS);
+        return { result: ok(["critic.md"]) };
+      }
+      return { result: ok() };
+    }, "加定时发布", { config: { gates: { design: "critic" } } });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request, undefined, { tier: "t2" });
+    expect(w.events.at(-1)).toMatchObject({ type: "gate_opened", gate: "GATE_DESIGN" }); // 人审
+    const rec = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { criticVerdict?: string };
+    expect(rec.criticVerdict).toBe("pass"); // 裁决落账（resume 恢复后策略判定仍可得）
+    const hist = readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "phase-history.jsonl"), "utf8");
+    expect(hist).toContain("critic 已通过"); // 门禁块上下文含评审结论
+    await engine.decide(runId, { kind: "approve" }); // 人批准 → 后续无 GATE_DESIGN 二次门
+    expect(w.events.filter((e) => e.type === "gate_opened").map((e) => (e as { gate: string }).gate)).toEqual(["GATE_DESIGN", "GATE_MR"]);
+    // 决议后裁决清账：打回场景由新一轮 CRITIC 重出
+    const rec2 = JSON.parse(readFileSync(join(w.projectRoot, ".genpi", "runs", runId, "run.json"), "utf8")) as { criticVerdict?: string };
+    expect(rec2.criticVerdict).toBeUndefined();
+  });
+});
+
+/** ㊼ 等场景的收尾：批准 GATE_MR 走完 run（engine 已停_drive，decide 内部重新 drive）。 */
+function engineDecide(w: ReturnType<typeof makeWorld>, runId: string) {
+  return new LoopEngine(w.deps).decide(runId, { kind: "approve" });
+}

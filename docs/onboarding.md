@@ -29,7 +29,8 @@
 2. **路径（path）× 状态机**：需求路由到五条路径之一（另设 chat 闲聊放行出口），每条路径是一张**纯数据转移表**（`src/engine/paths.ts`）：
 
    ```text
-   feature : INIT → CLARIFY → DESIGN → [GATE_DESIGN] → PLAN → IMPLEMENT → REVIEW → VERIFY → [GATE_MR] → ARCHIVE → DONE
+   feature : INIT → CLARIFY → DESIGN → CRITIC → [GATE_DESIGN] → PLAN → IMPLEMENT → REVIEW → VERIFY → [GATE_MR] → ARCHIVE → DONE
+                                                     └─ 设计评审（critic.md，阻断项引擎打回，契约 35）
             （VERIFY 失败 → DEBUG 诊断 → 回修复态 → 再验证，契约 23）
             （T0 短链：INIT → IMPLEMENT → VERIFY → [GATE_MR] → DONE；T2 链同 T1，指令强制回滚预案/安全轴）
    bugfix  : INIT → REPRODUCE → ROOT_CAUSE → FIX → REVIEW → VERIFY → [GATE_MR] → ARCHIVE → DONE
@@ -186,7 +187,7 @@ while (rec.status === "active") {
 
 - **可测性**：`setSessionFactoryForTest()` 可注入 mock 会话，全部引擎测试无需真模型；
 - **会话构造**：`createAgentSessionServices` + `ModelRuntime`（按 agentDir 缓存免冷启动）+ **services 按（cwd×扩展路径）Promise 级缓存（评审二轮 P2：三层扩展发现/设置读盘每 runner 只付首次，会话仍逐 step 新建隔离不变）** + `resolveCliModel` 解析角色模型；**codemode 工具显式装载+激活**（T39：SDK 会话默认连注册都没有——builtin 装载是 CLI 路径待遇；`createCodemodeExtension()` 入 extensionFactories + `setActiveToolsByName` 增量激活。沙箱脚本嵌套工具调用不进上下文，批量机械操作省 token；嵌套调用走同一工具管道，证据交叉校验照常生效）；
-- **模型三级优先**（契约 16）：`config.models[role]`（implementer/reviewer；另有 `models.router` 供路由分类用小快模型，降延迟与成本）> 交互会话当前模型（跟随 `/model`）> 全局默认；
+- **模型三级优先**（契约 16 扩展·节点角色化）：`config.models[role]`（clarifier/designer/planner/implementer/reviewer/verifier，状态→角色映射见 `paths.roleFor`；另有 `models.router` 供路由分类用小快模型，降延迟与成本）> 交互会话当前模型（跟随 `/model`）> 全局默认；
 - **两阶段 done 的机器验证**（v1.6，契约 4）：收集会话内 `tool_execution_*` 真实 bash 执行记录，与模型自报 `evidence[].exitCode` **交叉校验**——VERIFY 态自报命令无真实执行对应、或 exitCode 不符 → 直接 fail（伪造证据）。这是"agent 宣称→机器验证"第二阶段的实现。v1.10 补强三件：①**恒真式/平凡命令审计** `masksExitCode`——VERIFY 自报命令含 `||`/`;`/无 pipefail 的 `|`/`$(`/反引号/行首 `!`/末尾单 `&`/平凡命令（`echo`/`true`/`:`/`pwd` 等恒 exit 0）即 fail（`npm test || true` 骗不过；`&&`/重定向不掩错、`set -o pipefail &&`（注意尾随空格）前缀管道放行）；②**pinned 固定验收**——每条必须真实执行且 exit 0，模型无权自选/省略/替换；③**产物存在且非空** `checkArtifacts`——自报 artifacts 逐个在 artifactRoots（运行目录/工作目录/绝对路径）下存在且非空，未落盘/空文件进不了门禁（契约 4a）。
 - **采集形状钉子（评审二轮 P1，真 bug 修复）**：真实 SDK 事件中 bash 的 exitCode/output 在 `result.structuredContent`（snake_case：`exit_code`），不在顶层——旧采集读顶层恒 undefined，**真实证据从 T38 起从未被采集**（mock 同形未繁觉，非 VERIFY 态静默放行、VERIFY 态误报无法复核）；现 `bashExecResult` 按真实形状采集并兼容旧顶层字段，测试⑮用真实 SDK 会话（嵌套管道、无模型）钉住形状，SDK 升级改形状会红灯；VERIFY 自报缺 exitCode 字段报「结果块格式不完整」而非误导性「与真实执行不符」。**E2E 反馈校准（v2/v3）**：管道按末段断言分析（`cat f | grep -q x` 放行，末段 head/tail/tee/wc 等恒 0 变换器仍拒）；`test "$(cmd)" = "期望"` 内容断言放行（其余 $() 拒）；证据匹配升级段落级（模型自报裸命令、真实执行 `cd X && cmd` 链——链整体退出码比对，伪造拦截不放松）；artifactRoots 补项目根（模型自报 `.genpi/runs/…` 相对路径）。校准由 `npm run smoke:e2e` 真模型全循环回归把守。
 - **token 用量聚合**（契约 24a，v1.10）：订阅 `message_end`（assistant.usage）聚合 in/out → StepResult.usage → 事件与台账；失败重跑也计量（成本诚实）。
@@ -239,7 +240,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 2. **路由**：用户输入 → `parsePrefix`（无前缀）→ `classifyWithModel`（一次性内存会话判断 feature，可用 `models.router` 小快模型）→ `heuristicRoute` 兜底；
 3. **开 run**：`engine.start("feature", …)` → ledger.initRun 建 `runs/<id>/` → `ensureWorktree` 建隔离分支（记录 baseSha）→ `onCreated(runId)` 回调让 TUI 立即进入 run 相位；
 4. **CLARIFY**：`#runStep` 构造 StepSpec（状态指令+需求+preamble+clarify.md 方法论）→ StepRunner 建 pi 会话跑 → agent 追问以 `question` 事件流出 → `deps.ask()` 经 TUI 收答案 → 问答上下文累积注入后续步骤（≤5 轮，不扣预算）；
-5. **DESIGN**：产出 design.md 落 run 目录 → 进 GATE_DESIGN：status=gate，聊天流出紧凑门禁块（对象+行数），引擎死等；
+5. **DESIGN**：产出 design.md 落 run 目录 → **CRITIC**（契约 35）：reviewer 角色独立会话评审设计，产出 critic.md（覆盖矩阵/阻断项节校验）——有未解决阻断项引擎打回 DESIGN（gateChangeBudget 有界）；`gates.design:"critic"` 通过即自动批准 → 进 GATE_DESIGN：status=gate，聊天流出紧凑门禁块（对象+行数），引擎死等；
 6. **用户回 `a`**：`decide(approve)` → currentState=PLAN → tasks.md 生成；
 7. **IMPLEMENT**：逐任务循环——每任务一个 step（工作目录=worktree，角色=implementer，注入 implement.md+git-workflow.md），完成即勾选；用户中途输入 = steering 排队下一任务边界注入；
 8. **VERIFY**：跑 pinned 固定验收命令与项目验证命令，`tool_execution_*` 真实记录与自报 exitCode 交叉校验（恒真式构造拒绝）；失败扣 budget 转 DEBUG 诊断→修复→再验证（3 次累计耗尽转 stopped）；

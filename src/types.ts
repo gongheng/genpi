@@ -4,6 +4,15 @@ export type PathId = "feature" | "bugfix" | "research" | "prd" | "ops";
 /** 风险分级（契约 20，仅 feature 生效）：t0 微改动短链 / t1 常规全链 / t2 高风险同 t1 链指令强化 */
 export type Tier = "t0" | "t1" | "t2";
 
+/** 步骤模型角色（契约 16 扩展·节点角色化）：按状态指定模型——各节点可配不同型号，未配置回落全局默认 */
+export type StepRole = "implementer" | "reviewer" | "clarifier" | "designer" | "planner" | "verifier";
+
+/** 配置层模型角色全集：StepRole + router（路由分类专用，非步骤角色） */
+export type ModelRole = StepRole | "router";
+
+/** 设计评审裁决（CRITIC 产出，GATE_DESIGN 策略 critic 消费） */
+export type CriticVerdict = "pass" | "blocked";
+
 export interface GateScreenState {
   gate: string;
   /** 审批对象描述（路径 + 行数元信息） */
@@ -14,7 +23,7 @@ export interface GateScreenState {
 
 // ---- 引擎子集（T3）----
 export type StateId =
-  | "INIT" | "CLARIFY" | "DESIGN" | "GATE_DESIGN" | "PLAN" | "IMPLEMENT" | "VERIFY"
+  | "INIT" | "CLARIFY" | "DESIGN" | "CRITIC" | "GATE_DESIGN" | "PLAN" | "IMPLEMENT" | "VERIFY"
   | "GATE_MR" | "ARCHIVE" | "DONE" | "EXECUTE"
   | "REPRODUCE" | "ROOT_CAUSE" | "FIX" | "REVIEW"
   | "RESEARCH" | "PRD" | "GATE_PRD" | "DEBUG" | "STOP";
@@ -32,8 +41,8 @@ export interface StepSpec {
   methodology: string[];
   preamble: string;
   workingDir: string;
-  /** 模型角色（契约 16）：IMPLEMENT/FIX→implementer，REVIEW→reviewer，缺省全局默认 */
-  role?: "implementer" | "reviewer";
+  /** 模型角色（契约 16 扩展）：状态→角色见 paths.roleFor；缺省全局默认 */
+  role?: StepRole;
   /** 自报产物的合法解析根（T38/A2）：引擎给定（运行目录/工作目录），StepRunner 逐个 existsSync，缺失即 step fail */
   artifactRoots?: string[];
   /** 固定验收命令（T38/A1②，仅 VERIFY）：来自 tasks.md 验收行，模型无权自选/省略/复合；每条必须真实执行且 exit 0 */
@@ -103,6 +112,8 @@ export interface RunRecord {
   gateSinceTs?: string;
   /** 依赖引导连续失败计数（≥3 resume 上屏强提醒；成功即清零） */
   setupFailures?: number;
+  /** 设计评审裁决（CRITIC 落账，GATE_DESIGN 策略 critic 消费）：GATE_DESIGN 决议后清 */
+  criticVerdict?: CriticVerdict;
   request: string;
   status: "active" | "gate" | "stopped" | "done" | "rejected";
   currentState: StateId;

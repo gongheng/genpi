@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import type { ModelRole } from "./types";
 
 export interface ResolvedConfig {
   agentDir: string;
@@ -9,8 +10,9 @@ export interface ResolvedConfig {
   branchPrefix: string;
   worktreeDir: string;
   budget: number;
-  /** 模型角色（契约 16）：implementer/reviewer 按状态生效；router 供路由分类（T38/F8，小快模型降延迟与成本） */
-  models: Partial<Record<"implementer" | "reviewer" | "router", string>>;
+  /** 模型角色（契约 16 扩展·节点角色化）：clarifier/designer/planner/implementer/reviewer/verifier 按状态生效；
+   *  router 供路由分类（T38/F8，小快模型降延迟与成本）。未配置的角色回落会话当前模型/全局默认。 */
+  models: Partial<Record<ModelRole, string>>;
   /** T38/C4：worktree 新建后执行的依赖引导命令（如 "npm ci"）；缺省不执行 */
   worktreeSetup?: string;
   /** 步骤会话转录持久化（自审四遍）：缺省 true 沿用既有「供审计」承诺（每步一文件 ~/.genpi/sessions/，永不自动清理，需 genpi clean --sessions 回收）；
@@ -28,10 +30,11 @@ export interface ResolvedConfig {
 
 export type GatePolicy = "always" | "t2only" | "never";
 
-/** 门禁策略配置（契约 32）：design 支持三级（t2only=仅 T2 高风险人工审）；prd/mr 只有人工/自动两档。
+/** 门禁策略配置（契约 32）：design 支持四档（t2only=仅 T2 高风险人工审；critic=引擎先跑设计评审 CRITIC，
+ *  通过才自动批准、T2 仍人审）；prd/mr 只有人工/自动两档。
  *  未知键与非法值警告后忽略（对齐既有「配置写错不再静默」精神），不阻塞其余配置。 */
 export interface GatesConfig {
-  design?: "always" | "t2only" | "never";
+  design?: "always" | "t2only" | "critic" | "never";
   prd?: "always" | "never";
   mr?: "always" | "never";
 }
@@ -48,8 +51,8 @@ function normalizeGates(raw: unknown, source: string, warnings: string[]): Gates
   const str = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : undefined);
   const d = str(o.design);
   if (d !== undefined) {
-    if (d === "always" || d === "t2only" || d === "never") out.design = d;
-    else warnings.push(`gates.design 值无效（${String(o.design)}）：可用 always / t2only / never，已忽略`);
+    if (d === "always" || d === "t2only" || d === "critic" || d === "never") out.design = d;
+    else warnings.push(`gates.design 值无效（${String(o.design)}）：可用 always / t2only / critic / never，已忽略`);
   }
   for (const k of ["prd", "mr"] as const) {
     const v = str(o[k]);

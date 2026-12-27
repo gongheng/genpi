@@ -54,10 +54,11 @@ TUI 内（单输入框，相位决定语义）：
 
 配置：<项目>/.genpi/config.json
   mrTarget · branchPrefix · worktreeDir · budget · worktreeSetup（如 "npm ci"）
-  models.{implementer,reviewer,router}（"prov/model-id"）
+  models.{clarifier,designer,planner,implementer,reviewer,verifier,router}（"prov/model-id"，按节点角色配模型）
   persistStepSessions: false  → 步骤会话不落盘（索引照常，审计靠台账，零磁盘增长）
-  gates（契约 32，门禁策略）：design: always|t2only|never · prd/mr: always|never（缺省 always）
-    例：{"gates":{"design":"t2only"}} —— 仅 T2 高风险人工审设计；mr=never=自动推送+合并（高风险，慎用）
+  gates（契约 32，门禁策略）：design: always|t2only|critic|never · prd/mr: always|never（缺省 always）
+    例：{"gates":{"design":"critic"}} —— 设计评审 agent（CRITIC）通过即自动批准，阻断项自动打回，T2 仍人审；
+    t2only=仅 T2 高风险人工审设计；mr=never=自动推送+合并（高风险，慎用）
 
 产物：<项目>/.genpi/{config.json, runs/<runId>/, routing.jsonl, conversation.md}
 文档：README.md · docs/onboarding.md`;

@@ -1,6 +1,9 @@
 // 契约 27 产物节校验——纯函数测试面：围栏/标题级别/规范化/正向白名单匹配/tier 分级
 import { describe, expect, it } from "vitest";
-import { ARTIFACT_FILE, headingMatches, missingSections, normalizeHeading, sectionHeadings, stripFences } from "../src/engine/artifacts";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ARTIFACT_FILE, criticBlockedItems, criticVerdictFrom, headingMatches, missingSections, normalizeHeading, readCriticVerdict, sectionHeadings, stripFences } from "../src/engine/artifacts";
 
 describe("artifacts.missingSections", () => {
   it("① 正向白名单：短名严格相等——「方案对比」「背景调查」「引用格式说明」「不验收的内容」不得蒙混", () => {
@@ -89,7 +92,7 @@ describe("artifacts.missingSections", () => {
   });
 
   it("⑧ 状态映射：仅产物状态有文件；缺陷文案含文件名与缺失节（三处同措辞的源）", () => {
-    expect(Object.keys(ARTIFACT_FILE).sort()).toEqual(["DESIGN", "PRD", "RESEARCH"]);
+    expect(Object.keys(ARTIFACT_FILE).sort()).toEqual(["CRITIC", "DESIGN", "PRD", "RESEARCH"]); // 契约 35：CRITIC 产出 critic.md
     expect(ARTIFACT_FILE.PLAN).toBeUndefined(); // tasks.md 归契约 25
   });
 });
@@ -100,5 +103,40 @@ describe("artifacts 纯函数分解", () => {
     expect(normalizeHeading("**1. `动机与范围`：**")).toBe("动机与范围：");
     expect(normalizeHeading("１、技术方案")).toBe("技术方案");
     expect(sectionHeadings("# H1\n## H2\n### H3\n#### H4\n##### H5\n###### H6\n####### H7 不是标题\n**粗体**\n")).toEqual(["H2", "H3", "H4", "H5", "H6"]);
+  });
+});
+
+describe("critic 裁决（契约 35）", () => {
+  const pass = "# 评审\n## 覆盖矩阵\n| 要点 | 对应 |\n## 阻断项\n无\n";
+  const resolved = "# 评审\n## 阻断项\n- [x] 时区问题已补\n";
+  const blocked = "# 评审\n## 覆盖矩阵\n| x | y |\n## 阻断项\n- [ ] 补时区设计\n- [x] 已修的项\n";
+  it("criticVerdictFrom：未勾选 `- [ ]` 行 = blocked；无/全勾 = pass；节缺失 = undefined", () => {
+    expect(criticVerdictFrom(pass)).toBe("pass");
+    expect(criticVerdictFrom(resolved)).toBe("pass");
+    expect(criticVerdictFrom(blocked)).toBe("blocked");
+    expect(criticVerdictFrom("# 评审\n只有覆盖矩阵\n")).toBeUndefined();
+  });
+  it("围栏内的 `- [ ]` 不算（代码块示例不误判）；阻断项在别的节不越权计数", () => {
+    expect(criticVerdictFrom("# 评审\n## 覆盖矩阵\n```\n- [ ] 示例\n```\n## 阻断项\n无\n")).toBe("pass");
+    expect(criticVerdictFrom("# 评审\n## 覆盖矩阵\n- [ ] 别节不算\n## 阻断项\n无\n")).toBe("pass");
+  });
+  it("criticBlockedItems / readCriticVerdict：运行目录文件 → 未勾选行描述（注入 DESIGN 重试指令）", () => {
+    const d = join(tmpdir(), `genpi-critic-${Math.random().toString(36).slice(2)}`);
+    mkdirSync(d, { recursive: true });
+    try {
+      writeFileSync(join(d, "critic.md"), blocked, "utf8");
+      expect(criticBlockedItems(d)).toEqual(["补时区设计"]);
+      expect(readCriticVerdict(d)).toBe("blocked");
+      writeFileSync(join(d, "critic.md"), pass, "utf8");
+      expect(readCriticVerdict(d)).toBe("pass");
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
+    expect(readCriticVerdict(join(tmpdir(), "genpi-critic-不存在目录"))).toBeUndefined(); // 文件缺失 = 无裁决
+    expect(existsSync(join(tmpdir(), "genpi-critic-不存在目录"))).toBe(false);
+  });
+  it("missingSections：critic.md 缺节不放行（与 design.md 同机制）", () => {
+    expect(missingSections("critic.md", "# 评审\n## 阻断项\n无\n")).toEqual(["覆盖矩阵"]);
+    expect(missingSections("critic.md", pass)).toEqual([]);
   });
 });

@@ -1,6 +1,6 @@
 // 五路径状态转移表（纯数据）——契约 3/5/20/22/30/32 的数据基础
 import type { GatesConfig } from "../config";
-import type { PathId, StateId, Tier } from "../types";
+import type { CriticVerdict, PathId, StateId, StepRole, Tier } from "../types";
 
 export interface GateDef {
   artifact: "design.md" | "conclusion.md" | "prd.md" | "mr";
@@ -24,8 +24,9 @@ export const PATHS: Record<PathId, PathDef> = {
     id: "feature",
     needsWorktree: true,
     // T28a：IMPLEMENT→REVIEW→VERIFY——代码不审不送 MR（对齐原工作流与 bugfix 链；T0 微改动不设分级审，风险与审查重量对等）
-    states: ["INIT", "CLARIFY", "DESIGN", "GATE_DESIGN", "PLAN", "IMPLEMENT", "REVIEW", "VERIFY", "GATE_MR", "ARCHIVE", "DONE"],
-    // 契约 20：T0 微改动短链（无澄清/设计/计划/设计批准/审查，仅 MR 门禁）；T2 链同 T1，指令强化由引擎注入
+    // P2 节点制衡（契约 35）：DESIGN 后新增 CRITIC——设计评审 agent 对照需求核 design.md，阻断项引擎打回（有界）
+    states: ["INIT", "CLARIFY", "DESIGN", "CRITIC", "GATE_DESIGN", "PLAN", "IMPLEMENT", "REVIEW", "VERIFY", "GATE_MR", "ARCHIVE", "DONE"],
+    // 契约 20：T0 微改动短链（无澄清/设计/评审/计划/设计批准/审查，仅 MR 门禁）；T2 链同 T1，指令强化由引擎注入
     tierChains: {
       t0: ["INIT", "IMPLEMENT", "VERIFY", "GATE_MR", "ARCHIVE", "DONE"],
     },
@@ -69,6 +70,19 @@ export const PATHS: Record<PathId, PathDef> = {
   },
 };
 
+/** 状态 → 模型角色（契约 16 扩展·节点角色化，纯函数测试面）：未列出的状态回落全局默认（会话当前模型）。
+ *  各司其职的第一层：CLARIFY/DESIGN/PLAN 用轻模型、IMPLEMENT 用强编码模型、REVIEW/CRITIC 用异构审查模型——
+ *  实现与审查不同源，制衡才真有效（config.models 按角色配置，见 step-runner 选型链）。 */
+export function roleFor(state: StateId): StepRole | undefined {
+  if (state === "IMPLEMENT" || state === "FIX") return "implementer";
+  if (state === "REVIEW" || state === "CRITIC") return "reviewer";
+  if (state === "CLARIFY") return "clarifier";
+  if (state === "DESIGN") return "designer";
+  if (state === "PLAN") return "planner";
+  if (state === "VERIFY") return "verifier";
+  return undefined;
+}
+
 /** 取路径在指定 tier 下的状态链（契约 20）：tierChains 优先，缺省 t1 全链（旧 run 无 tier 同样回退）。 */
 export function chainFor(def: PathDef, tier?: Tier): StateId[] {
   return def.tierChains?.[tier ?? "t1"] ?? def.states;
@@ -86,11 +100,18 @@ export function isValidState(def: PathDef, tier: Tier | undefined, state: StateI
 /** 门禁策略判定（契约 32，纯函数测试面）：返回非空串 = 按策略自动批准（值即落史理由）；null = 人工门禁（现状死等 decide）。
  *  「模型无权自我放行」的不变量不破：自动批准由引擎代码按用户配置的机器策略执行，与模型输出无关。
  *  GATE_DESIGN 三级（t2only=仅 T2 高风险人工审）；GATE_PRD/GATE_MR 两级。缺省 always（现状不变）。 */
-export function gateAutoReason(state: StateId, gates: GatesConfig | undefined, tier?: Tier): string | null {
+export function gateAutoReason(state: StateId, gates: GatesConfig | undefined, tier?: Tier, criticVerdict?: CriticVerdict): string | null {
   const g = gates ?? {};
   if (state === "GATE_DESIGN") {
     const p = g.design ?? "always";
     if (p === "never") return "gates.design=never";
+    if (p === "critic") {
+      // critic 档（契约 35）：批准权由「设计评审通过」承接——但 T2 高风险仍人审（风险分级只升不降）；
+      // 无裁决（旧 run 续跑 / critic.md 缺失）降级人工门禁，宁误人不误放
+      if (tier === "t2") return null;
+      if (criticVerdict !== "pass") return null;
+      return "gates.design=critic 且 critic 通过";
+    }
     if (p === "t2only" && tier !== "t2") return `gates.design=t2only 且 tier=${tier ?? "t1"}`;
     return null;
   }

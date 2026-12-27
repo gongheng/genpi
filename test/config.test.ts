@@ -146,10 +146,11 @@ describe("gates 门禁策略（契约 32）", () => {
     const project = mkd();
     mkdirSync(join(home, ".genpi"), { recursive: true });
     mkdirSync(join(project, ".genpi"), { recursive: true });
-    writeFileSync(join(home, ".genpi", "settings.json"), JSON.stringify({ gates: { design: "never", prd: "never" } }));
+    writeFileSync(join(home, ".genpi", "settings.json"), JSON.stringify({ gates: { design: "critic", prd: "never" } })); // 契约 35：critic 档
+    writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ gates: { design: "t2only" } }));
     writeFileSync(join(project, ".genpi", "config.json"), JSON.stringify({ gates: { design: "t2only" } }));
     const cfg = resolveConfig(project, join(home, ".genpi"));
-    expect(cfg.gates).toEqual({ design: "t2only", prd: "never" });
+    expect(cfg.gates).toEqual({ design: "t2only", prd: "never" }); // 项目覆盖用户级（critic → t2only）
   });
 
   it("⑩ 非法值/未知键/t2only 误用于 prd|mr：警告并忽略，其余键照常生效", () => {

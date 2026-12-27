@@ -2,7 +2,7 @@
 
 机器强制的开发循环 TUI，基于 [pi](https://github.com/earendil-works/pi)。
 
-> 业务项目目录敲 `genpi` → TUI → 跑通 `CLARIFY → DESIGN → GATE → PLAN → IMPLEMENT → VERIFY → GATE_MR` 的代码化状态机循环。
+> 业务项目目录敲 `genpi` → TUI → 跑通 `CLARIFY → DESIGN → CRITIC → GATE → PLAN → IMPLEMENT → VERIFY → GATE_MR` 的代码化状态机循环。
 > 项目内**零引用、零拷贝**——工作流内化在 genpi 本体。
 
 ## 它解决什么
@@ -59,13 +59,14 @@ genpi --demo-run         # 无模型演示模式
 - **run 队列（v2.7 契约 33）**：run 进行中想再丢一个需求？运行/门禁期输入 `1-5 <需求>` 即**入队**（前缀=明确意志；无前缀文本仍是 steering）——当前 run 终态后自动串行接续，不自动搁置旧 run（成果与可续跑性不丢）。worktree 隔离互不干扰、单活跃锁不破（队列只把开始时刻推后）；路由结果随队快照，消费时零路由成本。`/genpi-queue` 查看、`/genpi-queue drop <序号>` 移除；持久化 `.genpi/queue.json`（进程重启不丢，重开仅提示不自动跑）。ACP 前端暂不消费队列（v2.7 仅 TUI）。
 - **台账统计（v2.7 契约 34）**：`genpi stats [--json]` 从台账聚合「纪律有值」的实测数字——首验通过率（VERIFY 零失败即过）/ DEBUG 诊断介入次数 / 门禁开·批·打回·终止·自动 / 失败步与 budget 耗尽停 run / done 平均时长（墙钟含跨会话空闲）/ token 用量。纯读 run.json + phase-history，零新写入口；个别 run 历史损坏按空统计不致失败。
 - **GATE 门禁（机器强制，聊天命令驱动）**：阶段完成时聊天流出现紧凑门禁块（审批对象 + 行数，不刷产物正文），回复 `a` 批准 / `c <修改意见>` 要求修改 / `r` 终止 / `s` 搁置稍后（run 转 stopped 可续）/ `p` 按需预览——必须打字+回车，不会误触；未决引擎不推进。GATE_MR 门禁块默认显示批准后果（推送 → 建 PR → 自动合并；T2/大变更追加风险标注）。Ctrl-C 按 pi 惯例双击退出，台账实时落盘。运行中插话有回显确认（↪ 已记录，下一步生效）；多问 ❓ 合并为编号清单可一次作答（逐行/分段按序对应）。
-- **门禁策略化（v2.7 契约 32）**：严格度本身可配置——`.genpi/config.json` `gates: {"design": "always|t2only|never", "prd": "always|never", "mr": "always|never"}`（缺省全 always）。t2only=仅 T2 高风险人工审设计；never=该门禁自动批准（落史 `gate_auto` + 上屏提示）。自动批准同样由**引擎代码**执行（GATE_MR 自动批准=完整批准路径：推送/建 PR/自动合并），「模型无权自我放行」不变量不破；`mr: "never"` 为高风险配置慎用。
+- **设计评审 agent（契约 35，节点制衡）**：feature 链 DESIGN 之后新增 CRITIC——`reviewer` 角色的独立会话对照需求逐条核对 design.md（覆盖矩阵：需求要点 ↔ 设计对应；阻断项：不解决就不能进计划的问题），产出 `critic.md`（节校验同 design.md 机制，缺节不放行）。**有未解决阻断项 = 引擎自动打回 DESIGN**（阻断清单注入重试指令，模型不再盲改；受 `gateChangeBudget` 上限防死循环，超限转 stopped 可续）；`gates.design:"critic"` 时通过即自动批准（T2 高风险仍人审，门禁块可见「critic 已通过」）。放行决定仍由引擎代码按策略执行——「模型无权自我放行」不变量不破，critic 只是又一个被机器校验产出的 agent。
+- **门禁策略化（v2.7 契约 32）**：严格度本身可配置——`.genpi/config.json` `gates: {"design": "always|t2only|critic|never", "prd": "always|never", "mr": "always|never"}`（缺省全 always）。t2only=仅 T2 高风险人工审设计；critic=设计评审 agent 通过即自动批准（契约 35，T2 仍人审）；never=该门禁自动批准（落史 `gate_auto` + 上屏提示）。自动批准同样由**引擎代码**执行（GATE_MR 自动批准=完整批准路径：推送/建 PR/自动合并），「模型无权自我放行」不变量不破；`mr: "never"` 为高风险配置慎用。
 - **运维直通 ops（契约 30，v2.7）**：合并 PR/分支、清理分支/worktree 这类请求（「这个分支已合并就清理」「合并 PR #2」）自动路由到 `ops`——不建 worktree、分支、PR，在主仓直接执行，**无门禁**（CLARIFY 可豁免，需求已逐项指明对象时直入执行）。EXECUTE 态先只读核对事实（分支 / 工作树 / PR 状态）、列出将变更的引用与不可逆项，删分支 / worktree 类命令前以 ❓ 向你确认；承接上一轮时前轮的 worktree 即操作对象。修复 / 调研类关键词优先（「修复合并分支后的报错」仍是 bugfix），问句形不进 ops；前缀 `5 ` 强制。
 - **批准即合并（契约 31，v2.7）**：`GATE_MR` 批准后不再只到「推送 + 建 PR」——genpi 自己在 GitHub 上建成 PR（gh 可用且远端为 GitHub）即自动 `gh pr merge --rebase --match-head-commit <head>`，确认 state=MERGED 后清理 worktree、本地分支、远端分支，结果（含 PR URL）以 ℹ 上屏，不必再补一句「合并并清理」。合并失败（保护分支 / 冲突 / 鉴权）**零删除、不判 run 失败**——停在 PR 打开状态并给出 URL，worktree 与分支保留，合并后 `genpi clean` 可回收；门禁预览首行在批准前告知「批准 = 推送 → 建 PR → 自动合并 → 清理」。无 gh / 非 GitHub 远端 / `mrTarget: "none"` 仍止于推送 + compare URL。
 - **运行中插话**：任何时刻输入文字 = 对当前步骤的 steering（在下一步边界注入）；路由中输入入队不丢字（路由完成后注入）；回答 agent 追问也直接输入。
 - **过程可观测（/genpi log [n]）**：查看当前/最近 run 的转移史尾部——路由决策（路径/分级/豁免/承接）、状态推进、预算消耗、验证失败诊断全程留痕，一步一账。
 - **中断与废弃**：run 期间任意时刻按 `escape` 中断当前步骤（不扣预算，run 保留可续跑——含等首 token/建会话/长工具调用/任务间隙等无流式窗口；Q&A 等待期同样生效）；依赖引导如 `npm ci` 执行中同样可杀命令并转 stopped，续跑自动重试引导）；`/genpi-stop` 废弃当前 run（台账保留，可 `--resume`）。
-- **模型角色**：`.genpi/config.json` 可配 `models.implementer` / `models.reviewer` / `models.router`（如 `"prov/model-id"`），对应状态自动切换（router 为路由分类小快模型，降延迟与成本；分类会话已精简装配——无工具、低推理，实测单次 6.2s→1.1s）；其余状态跟随 TUI 里 `/model` 当前选择，缺省用全局默认。环境变量凭证（`ANTHROPIC_API_KEY` 等）无需 auth.json 也可直接使用。
+- **节点角色化（契约 16 扩展）**：`.genpi/config.json` 可按节点角色配模型——`models.clarifier` / `designer` / `planner` / `implementer` / `reviewer` / `verifier` / `router`（如 `"prov/model-id"`），对应状态自动切换（router 为路由分类小快模型，降延迟与成本；分类会话已精简装配——无工具、低推理，实测单次 6.2s→1.1s）；未配置的角色跟随 TUI 里 `/model` 当前选择，缺省用全局默认。各司其职：澄清/设计/计划跑轻模型、实现跑强编码模型、**审查与评审配异构模型**——实现与审查不同源，制衡才真有效。环境变量凭证（`ANTHROPIC_API_KEY` 等）无需 auth.json 也可直接使用。
 - **混合路由判定（v2.2）**：模型判 path/title/followUp；`waive`（豁免澄清）与 `tier`（风险分级）与启发式关键词合并——验收标准/复现命令等确定性证据不被模型否决（OR），tier 只升不降（契约 20「存疑就高」）。
 - **产物节校验（v2.4）**：design.md（动机与范围/技术方案/行为契约，T2 加「回滚预案」）、conclusion.md（结论/依据/引用清单）、prd.md（五节）的必需节为 **markdown `##` 标题**——缺任一不放行（fail 携精确原因，重试指令注入原因 + run_warning 上屏）。节名匹配是**正向白名单**：按方法论原名（容编号/括注/短名变体），自拟节名（「方案对比」「背景调查」）与粗体行、H1、代码围栏内的 `# 注释` 都不计数——子串匹配会让这些蒙混过关。节骨架此前只是提示词约定，与 PLAN 校验同机制下沉到引擎；按 tier 分级（T0 短链不经 DESIGN）。
 - **PLAN 产物机器校验（v2.2）**：tasks.md 存在却无 `- [ ]` 任务行（如模型写成「## 任务 N」标题式）→ PLAN 不放行（fail 携精确原因，重试指令注入原因）；IMPLEMENT 入口三态——有 `[ ]` 逐任务 / 仅 `[x]` 已完成 / 皆无先跑一步只重写清单再实施（覆盖 resume/人工编辑路径，修复尝试有界），**零工作放行不再可能**；plan.md 与 PLAN 状态指令明确 checkbox 格式契约。
