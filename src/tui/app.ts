@@ -2,7 +2,7 @@
 // genpi 以编排扩展接入：input 事件接管用户输入（分流：答题 > 门禁 > 新循环 > steering），
 // sendMessage 显示进度，ui.select 模态门禁（机器强制），setStatus footer 常显状态机位置。
 // headless LoopEngine 与全部契约（worktree 隔离/预算/台账/门禁）原样保留。
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { Box, Markdown, matchesKey } from "@earendil-works/pi-tui";
@@ -22,6 +22,7 @@ import {
   GENPI_STOP_RE,
   criticHint, applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, prototypeEntryUrl, renderGateBlock, renderStepLiveView, renderWelcome 
 } from "./screens";;
+import { fmtRunDetail, isRunPickerCommand, runActionOptions, runPickerItems } from "./run-picker";
 
 export const VERSION = pkg.version; // 单源：package.json（消 dual-maintenance 漂移）
 
@@ -480,6 +481,17 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     await engine.stop(runId);
   }
 
+  /** 指定 run 的转移史（/genpi log 与 /resume 选择器共用）。 */
+  async function showRunLog(runId: string, n: number): Promise<void> {
+    try {
+      const dir = await ledger.runDir(opts.projectRoot, runId);
+      const raw = readFileSync(join(dir, "phase-history.jsonl"), "utf8").split("\n").filter(Boolean);
+      say(`📋 ${runId} 最近转移：\n${formatHistoryLines(raw, n)}`);
+    } catch {
+      say("（历史不可读：run 可能已清理）");
+    }
+  }
+
   /** /genpi log [n]：查看当前/最近 run 的转移史尾部（T30 观测性；目标=当前 run→最近完成轮→台账最新）。
    *  自审九遍（可发现性）：此前只在 input handler 正则分支——pi 命令面板列不出来，用户只能靠读 README。
    *  抽成共用函数，registerCommand("genpi-log") 与原正则分支都调它（行为不变，只加可发现性）。 */
@@ -491,13 +503,73 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
           say("（还没有任何 run）");
           return;
         }
-        const dir = await ledger.runDir(opts.projectRoot, target);
-        const raw = readFileSync(join(dir, "phase-history.jsonl"), "utf8").split("\n").filter(Boolean);
-        say(`📋 ${target} 最近转移：\n${formatHistoryLines(raw, n)}`);
+        await showRunLog(target, n);
       } catch {
         say("（历史不可读：run 可能已清理）");
       }
     })();
+  }
+
+  /** 查看 run 的产物位置：绝对台账目录 + 顶层条目清单（产物全文不刷屏）。 */
+  async function showRunArtifacts(runId: string): Promise<void> {
+    try {
+      const dir = await ledger.runDir(opts.projectRoot, runId);
+      let entries: string[] = [];
+      try {
+        entries = readdirSync(dir, { withFileTypes: true }).map((e) => (e.isDirectory() ? `${e.name}/` : e.name)).sort();
+      } catch {
+        /* 目录读取失败仍给出位置（契约 10 精神：辅助信息失败不阻塞） */
+      }
+      say(`📁 产物位置：${dir}${entries.length > 0 ? `\n   条目：${entries.join(" · ")}` : ""}`);
+    } catch (e) {
+      say(`⚠ 读取产物位置失败：${String(e)}`);
+    }
+  }
+
+  /** /genpi-runs：genpi run 历史选择器（pi 的 /resume 由内置编辑器层处理、扩展拦截不到，故用不冲突的 genpi 命令）。
+   *  input handler 必须同步返回：本函数 fire-and-forget；modal ui.select 由用户操作驱动。 */
+  let runPickerOpen = false;
+  async function openRunResumePicker(): Promise<void> {
+    const ui = uiRef;
+    if (!ui || runPickerOpen) return;
+    if (phase !== "idle" || currentRunId) {
+      ui.notify("当前任务尚未结束（运行/路由/门禁/问答中）：先完成或搁置当前 run，再用 /genpi-runs 查看 genpi run 历史。", "warning");
+      return;
+    }
+    runPickerOpen = true;
+    try {
+      const runs = await ledger.listRuns(opts.projectRoot);
+      if (runs.length === 0) {
+        ui.notify("当前项目还没有 genpi run（.genpi/runs 为空）。直接描述需求即可开始。", "info");
+        return;
+      }
+      const items = runPickerItems(runs);
+      const pickedLabel = await ui.select("genpi run 历史（当前项目台账；可续跑在前）", items.map((it) => it.label));
+      if (!pickedLabel) return;
+      const picked = items.find((it) => it.label === pickedLabel);
+      if (!picked) return;
+      const actions = runActionOptions(picked.run);
+      const actionLabel = await ui.select(`${picked.run.title ?? "genpi run"} · ${picked.run.id}`, actions.map((a) => a.label));
+      if (!actionLabel) return;
+      const action = actions.find((a) => a.label === actionLabel)?.id;
+      if (!action || action === "cancel") return;
+      if (action === "resume") {
+        if (phase !== "idle" || currentRunId) {
+          ui.notify("已有 run 正在进行，已取消续跑。", "warning");
+          return;
+        }
+        pendingResume = null; // 显式选择目标，不再指向旧的挂起提示
+        void resumeRun(picked.run.id);
+        return;
+      }
+      if (action === "detail") say(fmtRunDetail(opts.projectRoot, picked.run));
+      else if (action === "log") await showRunLog(picked.run.id, 20);
+      else if (action === "artifacts") await showRunArtifacts(picked.run.id);
+    } catch (e) {
+      say(`⚠ run 选择器失败：${String(e)}`);
+    } finally {
+      runPickerOpen = false;
+    }
   }
 
   /** 路由结果 → 工作 run（beginRun 与队列消费共用，契约 33）：路线行上屏 + 后台启动引擎。
@@ -750,6 +822,11 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       description: "运行中 run 搁置（台账保留，可 --resume 续跑）；欢迎期对搁置 run 则终态丢弃（⏸ 提示不再出现）",
       handler: () => stopActiveRun(), // 实现共享 stopActiveRun（Q&A 期输入分支同用，自洽修复）
     });
+    // /genpi-runs：genpi run 历史选择器（注册为扩展命令 → 出现在 pi 的斜杠命令补全；input 分支仍保留兜底）
+    pi.registerCommand("genpi-runs", {
+      description: "查看 genpi run 历史（可续跑在前）：继续运行 / 查看详情 / 转移历史 / 产物位置",
+      handler: () => openRunResumePicker(),
+    });
     // 注：/genpi log 不走 registerCommand（自审十遍撤回九遍的尝试）——pi 的 prompt() 先执行扩展命令再触发 input 事件，
     // 注册后命令会绕过 input handler 的相位守卫与回显（GATE 期也能直接输出日志，与「门禁期所有输入经 routeUserInput
     // 分流」不变量冲突）；且命令名只能是 genpi-log（连字符），与原 /genpi log（空格）是两个名字，达不到「让原命令可发现」。
@@ -801,7 +878,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       });
       // 幂等守卫：pi 启动期 bindExtensions 可能多次触发 session_start（init 直发 + 信任授予/重载
       // 经 setRebindSession 再发），曾致欢迎块逐次叠加重复——uiRef/onTerminalInput/模型跟随每次都要
-      // 刷新，但欢迎与续跑提示整个进程只发一次（/new /resume 切会话同理不重发，状态与 session 无关）
+      // 刷新，但欢迎与续跑提示整个进程只发一次（/new 切 pi 会话同理不重发，genpi 状态与 pi session 无关）
       if (booted) return;
       booted = true;
       void refreshQueueCount(); // 启动即校准队列深度（上次进程遗留的待办也可见）
@@ -858,12 +935,18 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
       if (ctx.model) lastModel = `${ctx.model.provider}/${ctx.model.id}`;
       const text = event.text.trim();
       if (!text) return { action: "continue" };
-      // T35：pi 原生命令透传——/resume /new /theme 等斜杠命令曾被 input 接管当需求路由
-      // （实测 /resume 被吞成 [genpi/progress] 路由消息，会话选择器永不出现）；genpi 自有命令除外
+      const echoUser = () => pi.appendEntry("genpi/user", { text: `› ${text}` });
+      // /genpi-runs（2026-12-27 实践反馈）：genpi run 历史选择器。pi 的 /resume 在编辑器提交层先被内置处理
+      // （早于扩展 pi.on("input") → 扩展拦不到，实测退出重开仍只进 pi 会话选择器），故用不冲突的 genpi 命令。
+      if (isRunPickerCommand(text)) {
+        echoUser();
+        void openRunResumePicker();
+        return { action: "handled" };
+      }
+      // T35：pi 原生命令透传——/new /theme 等斜杠命令曾被 input 接管当需求路由；genpi 自有命令除外
       if ((phase === "idle" || phase === "run" || phase === "gate" || phase === "awaiting-answer") && text.startsWith("/") && !/^\/genpi\b/i.test(text)) {
         return { action: "continue" };
       }
-      const echoUser = () => pi.appendEntry("genpi/user", { text: `› ${text}` });
       // /genpi log [n]：查看当前/最近 run 的转移史尾部（T30 观测性；目标=当前 run→最近完成轮→台账最新）
       const logm = /^\/genpi\s+log(\s+(\d+))?$/i.exec(text);
       if (logm) {

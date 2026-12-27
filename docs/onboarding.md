@@ -144,7 +144,8 @@ TUI 内交互速查：
 | `escape` | 中断当前步骤（不扣预算，run 转 stopped 可续跑）。**run 相位全程生效**——等首 token/建会话/长工具调用/任务间隙等无流式窗口也可中断；Q&A 等待期同样生效；**依赖引导（如 npm ci）执行中也能杀命令**（AbortSignal，置 stopped 且 resume 重试引导——日常手感#2）；**兼容 Kitty 键盘协议终端**（ESC 是 `\x1b[27u` 非裸 `\x1b`，经 pi-tui matchesKey 判定——旧裸字节比法在 Kitty/WezTerm/Ghostty/新版 iTerm 下完全死键） |
 | `/genpi-stop` | 废弃当前 run（台账保留） |
 | `/genpi log [n]` | 当前/最近 run 转移史尾部（路由/推进/预算/诊断留痕，T30） |
-| `/model` `/theme` 等 | pi 原生命令照常可用 |
+| `/genpi-runs`（空闲期） | genpi run 历史选择器：列当前项目台账（可续跑在前，标题/路径/节点/状态/时间）；选中后可继续运行（仅可续跑 run）/查看详情/转移历史/产物位置。pi 的 `/resume` 在编辑器提交层被内置处理（扩展拦截不到）且只列 pi 对话会话 |
+| `/model` `/theme` `/resume` 等 | pi 原生命令照常可用（`/resume` 只列 pi 对话会话，不含 genpi run 台账） |
 
 ---
 

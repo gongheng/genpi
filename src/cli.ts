@@ -64,7 +64,8 @@ TUI 内（单输入框，相位决定语义）：
   ESC 中断当前步骤（run 搁置可续）· Ctrl-C ×2 退出（台账实时落盘）
   /genpi log [n]              → 转移史（路由决策/预算/验证诊断）
   /genpi-stop                 → 运行中：搁置可续；欢迎期对搁置 run：真丢弃
-  /model /theme /new /resume   → pi 原生命令透传
+  /genpi-runs（空闲期）       → genpi run 历史选择器（当前项目台账；可续跑在前——续跑/详情/转移史/产物位置）
+  /model /theme /new /resume  → pi 原生命令透传（/resume 只列 pi 对话会话，不含 genpi run 台账）
 
 配置：<项目>/.genpi/config.json
   mrTarget · branchPrefix · worktreeDir · budget · worktreeSetup（如 "npm ci"）
