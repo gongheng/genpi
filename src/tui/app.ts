@@ -946,8 +946,9 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
           if (currentRunId) {
             // 交互 P0：直答前缀 0 在运行期不被 honored 为 chat（并发投递 pi 会话不安全），但裸前缀不得泄漏进 steering 文本——剥除后注入
             const p = parsePrefix(text);
-            engine.steer(currentRunId, p.path === "chat" ? p.text : text);
-            say("↪ 插话已记录，将在下一步边界生效"); // 交互 P0：steering 曾零回显，用户无法确认插话是否被接收
+            // 交互升级：活跃步流式期回合内直注（当前工具批次后生效）；间隙/门禁前落队下一步边界（契约 13 兜底）。回显去向（P0：零回显曾不可确认）
+            const live = engine.steer(currentRunId, p.path === "chat" ? p.text : text);
+            say(live ? "↪ 插话已送达当前步（当前工具轮结束后生效）" : "↪ 插话已记录，将在下一步边界生效");
           }
           break;
         }

@@ -78,7 +78,7 @@ genpi --demo-run         # 无模型演示模式
 - **门禁策略化（v2.7 契约 32）**：严格度本身可配置——`.genpi/config.json` `gates: {"design": "always|t2only|critic|never", "prd": "always|never", "mr": "always|never"}`（缺省全 always）。t2only=仅 T2 高风险人工审设计；critic=设计评审 agent 通过即自动批准（契约 35，T2 仍人审）；never=该门禁自动批准（落史 `gate_auto` + 上屏提示）。自动批准同样由**引擎代码**执行（GATE_MR 自动批准=完整批准路径：推送/建 PR/自动合并），「模型无权自我放行」不变量不破；`mr: "never"` 为高风险配置慎用。
 - **运维直通 ops（契约 30，v2.7）**：合并 PR/分支、清理分支/worktree 这类请求（「这个分支已合并就清理」「合并 PR #2」）自动路由到 `ops`——不建 worktree、分支、PR，在主仓直接执行，**无门禁**（CLARIFY 可豁免，需求已逐项指明对象时直入执行）。EXECUTE 态先只读核对事实（分支 / 工作树 / PR 状态）、列出将变更的引用与不可逆项，删分支 / worktree 类命令前以 ❓ 向你确认；承接上一轮时前轮的 worktree 即操作对象。修复 / 调研类关键词优先（「修复合并分支后的报错」仍是 bugfix），问句形不进 ops；前缀 `5 ` 强制。
 - **批准即合并（契约 31，v2.7）**：`GATE_MR` 批准后不再只到「推送 + 建 PR」——genpi 自己在 GitHub 上建成 PR（gh 可用且远端为 GitHub）即自动 `gh pr merge --rebase --match-head-commit <head>`，确认 state=MERGED 后清理 worktree、本地分支、远端分支，结果（含 PR URL）以 ℹ 上屏，不必再补一句「合并并清理」。合并失败（保护分支 / 冲突 / 鉴权）**零删除、不判 run 失败**——停在 PR 打开状态并给出 URL，worktree 与分支保留，合并后 `genpi clean` 可回收；门禁预览首行在批准前告知「批准 = 推送 → 建 PR → 自动合并 → 清理」。无 gh / 非 GitHub 远端 / `mrTarget: "none"` 仍止于推送 + compare URL。
-- **运行中插话**：任何时刻输入文字 = 对当前步骤的 steering（在下一步边界注入）；路由中输入入队不丢字（路由完成后注入）；回答 agent 追问也直接输入。
+- **运行中插话**：任何时刻输入文字 = 对当前步骤的 steering——活跃步回合内直注（当前工具轮结束后生效，秒级中途纠正）；间隙/门禁前落队（下一步边界注入）；路由中输入入队不丢字（路由完成后注入）；回答 agent 追问也直接输入。
 - **过程可观测（/genpi log [n]）**：查看当前/最近 run 的转移史尾部——路由决策（路径/分级/豁免/承接）、状态推进、预算消耗、验证失败诊断全程留痕，一步一账。
 - **中断与废弃**：run 期间任意时刻按 `escape` 中断当前步骤（不扣预算，run 保留可续跑——含等首 token/建会话/长工具调用/任务间隙等无流式窗口；Q&A 等待期同样生效）；依赖引导如 `npm ci` 执行中同样可杀命令并转 stopped，续跑自动重试引导）；`/genpi-stop` 废弃当前 run（台账保留，可 `--resume`）。
 - **节点角色化（契约 16 扩展）**：`.genpi/config.json` 可按节点角色配模型——`models.clarifier` / `designer` / `planner` / `implementer` / `reviewer` / `verifier` / `router`（如 `"prov/model-id"`），对应状态自动切换（router 为路由分类小快模型，降延迟与成本；分类会话已精简装配——无工具、低推理，实测单次 6.2s→1.1s）；未配置的角色跟随 TUI 里 `/model` 当前选择，缺省用全局默认。各司其职：澄清/设计/计划跑轻模型、实现跑强编码模型、**审查与评审配异构模型**——实现与审查不同源，制衡才真有效。环境变量凭证（`ANTHROPIC_API_KEY` 等）无需 auth.json 也可直接使用。
@@ -141,7 +141,7 @@ Agent Panel 新建线程、agent 选 `genpi`，直接描述需求即可。交互
 | Stop 按钮 | `escape`：中断当前步骤（不扣预算，run 转 stopped，回「继续」续跑） |
 | `继续` | 续跑搁置/中断的 run |
 | `/genpi-stop`、`/genpi-log`（斜杠菜单） | 与 TUI 同义 |
-| 运行中输入文字 | steering（下一 step 边界注入） |
+| 运行中输入文字 | steering（回合内直注，工具轮间生效；间隙落队下一步边界注入） |
 
 改动落在 `.worktrees/<runId>/`，`GATE_MR` 批准后推送分支、建 MR 并自动合并清理（契约 31）——主工作树零污染；ops 请求在主仓直接执行。未配置凭证时线程里会收到「首次配置」指引（见上），进程不退出。
 

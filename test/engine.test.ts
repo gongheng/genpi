@@ -1927,3 +1927,56 @@ describe("逐任务会话共享（契约 47）", () => {
     expect(w2.runner.calls.filter((c) => c.state === "IMPLEMENT").every((c) => c.sessionKey === undefined)).toBe(true);
   });
 });
+
+describe("回合内插话（交互升级：steer 直注优先，边界队列兜底）", () => {
+  it("① 活跃步在途：直注当前回合（runner.trySteer），不落队不进指令", async () => {
+    const w = makeWorld(() => ({ result: ok() }));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const steerCalls: string[] = [];
+    const inner = w.runner;
+    w.deps.runner = {
+      async run(spec, onEvent) {
+        const r = inner.run(spec, onEvent); // FakeRunner 照常记录 spec（校验指令未被污染）
+        await gate; // 首步在途：drive 挂起，drivingRunId 有效
+        return await r;
+      },
+      abort: () => {},
+      trySteer: (text) => {
+        steerCalls.push(text);
+        return true;
+      },
+    };
+    const engine = new LoopEngine(w.deps);
+    const p = engine.start("feature", "定时发布");
+    for (let i = 0; i < 100 && !(w.events.some((e) => e.type === "state_entered") && inner.calls.length > 0); i++)
+      await new Promise((r) => setTimeout(r, 10));
+    const runId = (w.events.find((e) => e.type === "state_entered") as { runId: string }).runId;
+    expect(engine.steer(runId, "中途改方向")).toBe(true);
+    expect(steerCalls).toHaveLength(1);
+    expect(steerCalls[0]).toContain("中途改方向");
+    expect(steerCalls[0]).toContain("yaml 结果块"); // StepResult 协议保护：重申结果块
+    release();
+    await p;
+    expect(inner.calls[0].instruction).not.toContain("用户新指示"); // 直注不经指令面
+  });
+
+  it("② 间隙/无 trySteer 支持：落队，下一 step 边界注入（契约 13 兜底）", async () => {
+    const w = makeWorld((spec) => {
+      if (spec.state === "PLAN") {
+        const runDir = /# 运行目录: (\S+)/.exec(spec.instruction)?.[1] ?? "";
+        writeFileSync(join(runDir, "tasks.md"), "# 任务\n- [ ] T1 加字段\n");
+        return { result: ok(["tasks.md"]) };
+      }
+      if (spec.state === "IMPLEMENT") return { result: ok([]) };
+      return { result: ok() };
+    });
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", "定时发布"); // drive 停在 GATE_REQ（间隙，drivingRunId 已清）
+    expect(engine.steer(runId, "补充一点：注意时区")).toBe(false); // 落队
+    await engine.decide(runId, { kind: "approve" }); // 过门禁 → 下一 step 指令携带
+    const withSteer = w.runner.calls.find((c) => c.instruction.includes("# 用户新指示（steering）"));
+    expect(withSteer).toBeTruthy();
+    expect(withSteer!.instruction).toContain("补充一点：注意时区");
+  });
+});

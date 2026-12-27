@@ -81,6 +81,10 @@ export interface StepRunner {
   run(spec: StepSpec, onEvent: (e: StepEvent) => void): Promise<StepResult>;
   /** 中断当前在跑的 step（若有）：底层调 AgentSession.abort，StepResult 置 aborted */
   abort?(): void;
+  /** 回合内直注插话（交互升级）：活跃步流式期把用户插话经 SDK deliverAs:"steer" 送进当前回合，
+   *  当前工具批次结束后即生效（秒级中途纠正，不再是下一步边界）。返回 false = 无活跃步/会话未支持/非流式——
+   *  调用方（引擎 steer）落边界队列兜底（契约 13 语义保留）。 */
+  trySteer?(text: string): boolean;
 }
 
 export type GateDecision = { kind: "approve" | "request_changes" | "reject"; note?: string };

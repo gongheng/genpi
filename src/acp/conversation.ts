@@ -194,8 +194,9 @@ export class Conversation {
         if (this.currentRunId) {
           // 交互 P0：直答前缀 0 运行期维持 steering，但裸前缀不得泄漏进 steering 文本——剥除后注入；回显补零反馈缺口
           const p = parsePrefix(trimmed);
-          this.#booted.engine.steer(this.currentRunId, p.path === "chat" ? p.text : trimmed); // 下一 step 边界注入，立即结束本条
-          this.say("↪ 插话已记录，将在下一步边界注入");
+          // 交互升级：活跃步流式期回合内直注（当前工具批次后生效）；间隙/门禁前落队下一步边界（契约 13 兜底）。本条立即结束
+          const live = this.#booted.engine.steer(this.currentRunId, p.path === "chat" ? p.text : trimmed);
+          this.say(live ? "↪ 插话已送达当前步（当前工具轮结束后生效）" : "↪ 插话已记录，将在下一步边界注入");
         }
         return { stopReason: "end_turn" };
       }

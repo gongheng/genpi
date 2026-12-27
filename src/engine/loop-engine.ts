@@ -1,5 +1,5 @@
 // LoopEngine——产品核心深模块：状态机驱动、GATE 死等、fail budget、单活跃锁、steering 队列
-// 契约 3（GATE 无 decide 不转移）/ 6（budget 耗尽 STOP）/ 13（steering 边界注入）/ 15（单活跃 run）
+// 契约 3（GATE 无 decide 不转移）/ 6（budget 耗尽 STOP）/ 13（steering 回合内直注优先，边界队列兜底）/ 15（单活跃 run）
 import { basename, join } from "node:path";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { ResolvedConfig } from "../config";
@@ -66,6 +66,12 @@ const QA_MAX_ROUNDS = 5;
 const now = () => new Date().toISOString();
 /** 产出文档的状态：指令强制标题用简短动宾短语，不复述需求原话（T22） */
 const ARTIFACT_STATES = new Set<StateId>(["CLARIFY", "DESIGN", "CRITIC", "PLAN", "PRD", "RESEARCH"]);
+
+/** 回合内直注包装：标明用户中途指示 + 重申本步结果块格式（插话调整方向，不得破坏 StepResult 协议——
+ *  模型在插话后仍须以 yaml 结果块结尾，parseResult 才能结算本步）。 */
+function steerLive(text: string): string {
+  return `# 用户新指示（steering，立即调整方向）\n${text}\n# 本步结束仍须按原约定输出 yaml 结果块（ok/summary/artifacts/evidence）`;
+}
 
 export class LoopEngine {
   private steering = new Map<RunId, string[]>();
@@ -323,11 +329,15 @@ export class LoopEngine {
     }
   }
 
-  /** 契约 13：入队，下一 step 边界前置注入；不引发状态跳跃。 */
-  steer(runId: RunId, text: string): void {
+  /** 契约 13（交互升级）：活跃步流式期优先回合内直注（trySteer→SDK deliverAs:"steer"，当前工具批次结束后
+   *  生效——插话即中途纠正，不再干等整个 step）；无活跃步/会话未支持/非流式时落队列，下一 step 边界前置注入
+   *  （门禁前、Q&A 等待期的插话由此兜底）。不引发状态跳跃。返回 true=已直注当前回合；false=已入边界队列。 */
+  steer(runId: RunId, text: string): boolean {
+    if (this.drivingRunId === runId && this.deps.runner.trySteer?.(steerLive(text))) return true;
     const q = this.steering.get(runId) ?? [];
     q.push(text);
     this.steering.set(runId, q);
+    return false;
   }
 
   /** 契约 19：中断当前在跑的 step（escape）：StepResult.aborted，不扣 budget，run 转 stopped 可续跑。会话间隙收到时置 pendingAbort，下一 step 前生效。

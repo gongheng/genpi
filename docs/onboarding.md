@@ -139,7 +139,7 @@ TUI 内交互速查：
 | 闲聊（你好/谢谢/在吗…） | chat 出口放行：pi 原生直接回答，不进循环不建 run（T27） |
 | `继续` / `continue` / `resume` | 续跑挂起的旧循环（stopped/gate 均可，v1.7/v1.8） |
 | `a` / `c <意见>` / `r` / `p` | 门禁期：批准/要求修改/终止/预览审批对象（聊天命令，防误触） |
-| 运行中输入任意文字 | steering：下一 step 边界注入，不跳状态不扣预算 |
+| 运行中输入任意文字 | steering：活跃步回合内直注（工具轮间生效），间隙落队下一步边界注入；不跳状态不扣预算 |
 | 路由中输入 | 入队不丢字（日常手感#1）：路由完成后自动注入——工作路径→steering 携带，闲聊→补发后续消息 |
 | `escape` | 中断当前步骤（不扣预算，run 转 stopped 可续跑）。**run 相位全程生效**——等首 token/建会话/长工具调用/任务间隙等无流式窗口也可中断；Q&A 等待期同样生效；**依赖引导（如 npm ci）执行中也能杀命令**（AbortSignal，置 stopped 且 resume 重试引导——日常手感#2）；**兼容 Kitty 键盘协议终端**（ESC 是 `\x1b[27u` 非裸 `\x1b`，经 pi-tui matchesKey 判定——旧裸字节比法在 Kitty/WezTerm/Ghostty/新版 iTerm 下完全死键） |
 | `/genpi-stop` | 废弃当前 run（台账保留） |
@@ -244,7 +244,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 4. **CLARIFY**：`#runStep` 构造 StepSpec（状态指令+需求+preamble+clarify.md 方法论）→ StepRunner 建 pi 会话跑 → agent 追问以 `question` 事件流出 → `deps.ask()` 经 TUI 收答案 → 问答上下文累积注入后续步骤（≤5 轮，不扣预算）；
 5. **DESIGN**：产出 design.md 落 run 目录 → **CRITIC**（契约 35）：reviewer 角色独立会话评审设计，产出 critic.md（覆盖矩阵/阻断项节校验）——有未解决阻断项引擎打回 DESIGN（gateChangeBudget 有界）；`gates.design:"critic"` 通过即自动批准 → 进 GATE_DESIGN：status=gate，聊天流出紧凑门禁块（对象+行数），引擎死等；
 6. **用户回 `a`**：`decide(approve)` → currentState=PLAN → tasks.md 生成；
-7. **IMPLEMENT**：逐任务循环——每任务一个 step（工作目录=worktree，角色=implementer，注入 implement.md+git-workflow.md），完成即勾选；用户中途输入 = steering 排队下一任务边界注入；
+7. **IMPLEMENT**：逐任务循环——每任务一个 step（工作目录=worktree，角色=implementer，注入 implement.md+git-workflow.md），完成即勾选；用户中途输入 = steering 回合内直注（工具轮间生效；间隙排队下一任务边界注入）；
 8. **VERIFY**：跑 pinned 固定验收命令与项目验证命令，`tool_execution_*` 真实记录与自报 exitCode 交叉校验（恒真式构造拒绝）；失败扣 budget 转 DEBUG 诊断→修复→再验证（3 次累计耗尽转 stopped）；
 9. **GATE_MR**：mrPreview（diff 摘要+提交完整性警告）→ 用户 `a` → pushAndMr（gh 建 MR——描述由 mr-body.md 富化：需求原话/路径/分级/产物指路；或降级 push+compare URL）→ mergeAndClean 自动合并清理（契约 31，仅 PR 建成时）→ ARCHIVE → DONE，footer 归位，聊天流 run_done。
 
@@ -288,7 +288,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 | 10 | 方法论缺失降级警告不崩溃 | resources/index load() |
 | 11 | 界面/产物中文 | screens.ts |
 | 12 | 决策与转移入 phase-history | appendHistory（每次转移） |
-| 13 | steering 边界注入，不跳状态不扣预算 | steer()/#instruction |
+| 13 | steering 回合内直注优先（工具轮间生效），边界队列兜底；不跳状态不扣预算 | steer()/runner.trySteer/#instruction |
 | 14 | MR 失败不判 run 失败，降级 push+URL | pushAndMr |
 | 15 | 单项目单活跃 run（active.lock wx 原子占位：start/resume 获取、终态释放、崩溃残留接管、败者转 stopped）；打开仅提示不自动复活（v1.7） | ledger tryAcquireActive/#emit 释放/session_start |
 | 16 | 角色模型 implementer/reviewer/**router**；worktreeSetup 依赖引导；`genpi clean` 清理（v1.10 扩展） | #roleFor+resolveCliModel / config / cli |
