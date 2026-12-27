@@ -53,6 +53,11 @@ export function fmtRoute(
   return `${DIM("路线")} ${BOLD(path)}${extra?.title ? DIM(`「${extra.title}」`) : ""} ${DIM(`（${bits.join(" · ").trim()}）`)}`;
 }
 
+/** CRITIC 首次进入提示（一行，防「不知其所」）：与 gateHint 同款轻教学。 */
+export function criticHint(): string {
+  return DIM("ℹ CRITIC 设计评审：reviewer 角色对照需求核 design.md——有阻断项自动打回重写，无阻断项按门禁策略放行，此步不等待人工");
+}
+
 /** 门禁操作提示（一行）：聊天命令驱动，无模态弹窗（防误触）。 */
 export function gateHint(): string {
   return DIM("回复 a 批准 · c <修改意见> 要求修改 · r 终止 · s 搁置稍后 · p 预览内容");

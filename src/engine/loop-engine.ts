@@ -509,7 +509,7 @@ export class LoopEngine {
         const auto = gateAutoReason(state, this.deps.config.gates, rec.tier, rec.criticVerdict);
         if (auto) {
           await this.deps.ledger.appendHistory(runDir, { ts: now(), from: state, to: state, event: "gate_auto", note: auto });
-          this.#emit({ type: "run_notice", runId, note: `⚙ ${state} 按门禁策略自动批准（${auto}）` });
+          this.#emit({ type: "run_notice", runId, note: `${state} 按门禁策略自动批准（${auto}）` }); // 符号由渲染面加（TUI/ACP 前缀 ℹ，避免 ℹ⚙ 双符号）
           if (state === "GATE_MR") await this.#approveMr(runDir, rec);
           rec.currentState = gate.approveTo;
           rec.status = "active";
@@ -519,7 +519,8 @@ export class LoopEngine {
         rec.status = "gate"; // 契约 3：死等 decide，模型不能自我放行
         rec.gateSinceTs = now(); // 停车可见性：decide 任一决议即清（统计/前端提示用）
         await this.deps.ledger.writeRun(runDir, rec);
-        const artifactPath = gate.artifact === "mr" ? "MR 变更摘要" : join(basename(runDir), gate.artifact);
+        let artifactPath = gate.artifact === "mr" ? "MR 变更摘要" : join(basename(runDir), gate.artifact);
+        if (state === "GATE_DESIGN" && rec.criticVerdict === "pass") artifactPath += "（critic 已通过）"; // 契约 35：人审时评审结论随门禁块可见
         const preview = gate.artifact === "mr" && rec.worktree ? await this.deps.git.mrPreview(rec.worktree, rec.baseSha) : undefined;
         // 交互 P1：批准后果默认随门禁块可见（契约 31 后 a=合并，此前后果只在 p 预览里）；T2/大变更追加风险标注
         const consequence = gate.artifact === "mr" ? gateMrConsequence(rec.tier, preview) : undefined;

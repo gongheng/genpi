@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { CommandEvidence, StepEvent, StepResult, StepRunner, StepSpec } from "../src/types";
-import { STANDALONE_STATES, nodeInstruction, parseNodeArgs, runNode, runNodeCli, validateNodePaths } from "../src/engine/node";
+import { STANDALONE_STATES, formatToolLine, nodeInstruction, parseNodeArgs, runNode, runNodeCli, validateNodePaths } from "../src/engine/node";
 import type { ResolvedConfig } from "../src/config";
 import { resolveConfig } from "../src/config";
 
@@ -142,5 +142,17 @@ describe("runNodeCli（退出码契约）", () => {
     const exitStrict = await runNodeCli(["DESIGN", "做 X", "--strict", "--out", project], { config, runner: new FakeRunner(ok(["design.md"])), resources });
     expect(exitStrict).toBe(3); // 缺 动机与范围/技术方案/行为契约
     expect(join(w, "x")).toBeTruthy(); // w 已用不报未用
+  });
+});
+
+describe("formatToolLine（CLI 进度行，反沉默）", () => {
+  it("bash→command · read/edit→path · 其余取首个字符串值 · 超长 72 截断 · 无值仅名称", () => {
+    expect(formatToolLine("bash", { command: "git diff --stat" })).toBe("bash · git diff --stat");
+    expect(formatToolLine("read", { path: "/a/b.ts" })).toBe("read · /a/b.ts");
+    expect(formatToolLine("grep", { pattern: "TODO", path: "/a" })).toBe("grep · TODO"); // 优先级 command>path>pattern>query
+    expect(formatToolLine("codemode", { script: "mv a b" })).toBe("codemode · mv a b"); // 兜底取首个字符串值
+    expect(formatToolLine("edit", { path: "x".repeat(80) })).toBe(`edit · ${"x".repeat(72)}…`);
+    expect(formatToolLine("ls", {})).toBe("ls");
+    expect(formatToolLine("ls", undefined)).toBe("ls");
   });
 });
