@@ -9,6 +9,7 @@ import { chainFor, gateAutoReason, isValidState, PATHS, roleFor, type PathDef } 
 import { isStackTrace } from "../router";
 import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, taskAcceptanceCommands, tick, traceDefect } from "./tasks";
 import { ARTIFACT_FILE, artifactDefect, criticBlockedItems, readCriticVerdict } from "./artifacts";
+import { prototypeLinkDefect } from "./prototype";
 import { VERIFY_SECTION, emptyFactsTemplate, trimFactsForInjection } from "./facts";
 import { masksExitCode } from "../agent/step-runner";
 
@@ -62,7 +63,7 @@ export const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
   PRD: "写 prd.md（背景与目标/用户故事/验收标准/非目标/优先级与分期，节用 markdown 标题——缺节不放行），保存到运行目录",
   EXECUTE: "执行运维操作（ops，契约 30）：先只读核对事实（分支 / 工作树 / PR 状态）→ 列出将变更的引用与不可逆项 → 再执行；删分支 / worktree 类命令执行前 MUST 以单行 ❓ 向用户确认（需求原话或 CLARIFY 勾选已逐项指明对象的可跳过）；结果报告合并 / 删除 / 保留了什么",
   DESIGN_SYSTEM: "产出设计系统 design-system.md（风格与模式/配色/字体/页面结构/反模式，节用 markdown 标题——缺节不放行）：①优先使用 ui-ux-pro-max 技能——检测 ~/.agents/skills/ui-ux-pro-max/scripts/search.py 或 .agents/skills/ui-ux-pro-max/scripts/search.py 是否存在，存在则运行 python3 <路径> \"<需求关键词>\" --design-system -f markdown（需求关键词取自需求描述的产品类型），把输出整理成 design-system.md 各节；②技能不存在则自行按行业惯例产出（配色给出具体色值、字体给出具体组合、反模式至少 3 条）；③页面结构节列出原型将覆盖的页面清单（与需求核心流程对应）",
-  PROTOTYPE: "按运行目录 design-system.md 写静态原型页集到运行目录 prototype/ 子目录：①入口必须为 prototype/index.html（单文件 HTML + Tailwind CDN，双击可开，无构建依赖、无业务逻辑）；②页面集合覆盖 design-system.md 页面结构节列出的全部页面，页面间相对链接互跳（导航可走通）；③严格遵循设计系统的配色/字体/反模式（不引入清单外颜色）；④可用 --persist 产出的 preview.html 仅作设计参考，不属交付物；⑤完成后在结果块 artifacts 里列出全部页面文件（相对运行目录路径）",
+  PROTOTYPE: "按运行目录 design-system.md 写静态原型页集到运行目录 prototype/ 子目录：①入口必须为 prototype/index.html（单文件 HTML + Tailwind CDN，双击可开，无构建依赖、无业务逻辑）；②页面集合覆盖 design-system.md 页面结构节列出的全部页面，页面间相对链接互跳（导航可走通——引擎会做死链机器校验，死链不放行）；③严格遵循设计系统的配色/字体/反模式（不引入清单外颜色）；④可用 --persist 产出的 preview.html 仅作设计参考，不属交付物；⑤产出后按方法论「浏览器自检」节做渲染证据（playwright 截图 375/1440 两档 + console 零错误；工具不可用则提示安装命令并跳过）；⑥完成后在结果块 artifacts 里列出全部页面文件与截图（相对运行目录路径）",
 };
 
 const QA_MAX_ROUNDS = 5;
@@ -703,6 +704,18 @@ export class LoopEngine {
       }
     }
     if (state === "PLAN") return this.#runPlan(runDir, runId, def, request, worktree, tier);
+    if (state === "PROTOTYPE") {
+      // 原型死链机器校验（v0.5）：页面互跳走不通 = 页面不存在——与 PLAN checkbox 同谱系的格式契约
+      const r = await this.#runStep(runDir, runId, def, state, request, worktree, undefined, tier);
+      if (!r.ok) return r;
+      const defect = prototypeLinkDefect(join(runDir, "prototype"));
+      if (defect) {
+        this.machineFail.set(runId, `原型死链/产物缺陷：${defect}`);
+        this.#emit({ type: "run_warning", runId, note: `PROTOTYPE 产物校验失败：${defect}` });
+        return { ok: false, summary: `原型产物校验失败：${defect}`, artifacts: [], evidence: r.evidence };
+      }
+      return r;
+    }
     if (ARTIFACT_FILE[state]) return this.#runArtifactState(runDir, runId, def, state, request, worktree, tier); // 契约 27
     if (state !== "IMPLEMENT") return this.#runStep(runDir, runId, def, state, request, worktree, undefined, tier);
     const tasksPath = join(runDir, "tasks.md");

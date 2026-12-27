@@ -28,3 +28,13 @@
 - 不顺手做产品实现：不接真接口、不写状态管理、不做响应式框架选型——那是后续 feature 路径的事
 - 每页顶部放极简导航（链接到其他页），让评审人能在页面间走完核心流程
 - 产出后自报 artifacts：全部页面文件（相对运行目录路径），漏报 = 产物校验失败
+
+## 浏览器自检（渲染证据，优雅降级）
+
+> 死链/入口页由引擎机器校验（不走浏览器）；下面是渲染层自检——写完不知道渲染出来什么样 = 盲交。
+
+1. 检测工具：`playwright-cli --version` 或 `npx -y playwright --version`；任一可用且浏览器已装即可自检；两者都不可用则在结果块 summary 里提示「跑 `npm i -g @playwright/cli@latest && playwright-cli install chromium` 启用视觉自检」，跳过本节不阻塞
+2. 截图：每个页面 × 两档视口（375/1440），存 `prototype/screenshots/<页名>-<宽度>.png`——用 `playwright-cli screenshot` 或 `npx -y playwright screenshot --viewport-size=375,812 --wait-for-timeout=1500 "file://<绝对路径>" <输出>`
+3. 读图自查（多模态）：布局是否破版、Tailwind CDN 是否加载成功（截图全是无样式裸 HTML = CDN 未达，改用本地内联关键样式）、对比度目测是否达标
+4. console 错误：用 playwright 库写个十行脚本收集每页 console error，零错误才算过（模板：`import { chromium } from 'playwright'` + `page.on('console')` + `page.goto('file://…')`）
+5. 发现问题当场修 HTML 再截，全部通过才进结果块（截图文件列入 artifacts）

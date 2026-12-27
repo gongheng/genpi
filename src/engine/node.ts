@@ -2,10 +2,11 @@
 // 各司其职的对外形态：ORCA/Zed 等外部管理器可把 genpi 的单个专职能力（REVIEW/DESIGN/…）当普通 agent 调度。
 // 复用面：StepSpec（角色模型+方法论+工具集）与 StepRunner 与引擎同一条执行路径；证据校验/产物存在性
 // 校验在 step-runner 层照样生效；节校验器（--strict）是纯函数按需携带。引擎层的台账/门禁/预算/续跑不在。
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { artifactDefect } from "./artifacts";
 import { STATE_INSTRUCTIONS, planDefect, type ResourceProvider } from "./loop-engine";
+import { prototypeLinkDefect } from "./prototype";
 import { roleFor } from "./paths";
 import type { ResolvedConfig } from "../config";
 import type { StepEvent, StepRunner, StepSpec, StepResult } from "../types";
@@ -150,13 +151,7 @@ export interface NodeRunResult {
 /** 产物契约校验（--strict）：PLAN 查 tasks.md checkbox 格式；文档态查必需节；CLARIFY/REVIEW 无产物契约返回 undefined。 */
 export function strictDefect(state: StandaloneState, outDir: string): string | undefined {
   if (state === "PLAN") return planDefect(outDir) ?? undefined;
-  if (state === "PROTOTYPE") {
-    // 原型产物契约：入口页必须存在且非空（页面集是否存在归 --in 设计系统与结果自报）
-    const entry = join(outDir, "prototype", "index.html");
-    if (!existsSync(entry)) return "prototype/index.html 缺失（原型入口页必须存在）";
-    if (readFileSync(entry, "utf8").trim().length === 0) return "prototype/index.html 为空（原型入口页必须非空）";
-    return undefined;
-  }
+  if (state === "PROTOTYPE") return prototypeLinkDefect(join(outDir, "prototype")) ?? undefined;
   return artifactDefect(state, outDir) ?? undefined;
 }
 
