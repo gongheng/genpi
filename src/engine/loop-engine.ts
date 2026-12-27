@@ -42,7 +42,7 @@ export interface EngineDeps {
   ask(prompt: string): Promise<string>;
 }
 
-const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
+export const STATE_INSTRUCTIONS: Partial<Record<StateId, string>> = {
   CLARIFY: "澄清需求：就模糊点向用户提问（每行以 ❓ 开头），无问题则产出理解摘要",
   DESIGN: "写 design.md（动机与范围/技术方案/行为契约，节用 markdown 标题——缺节不放行），保存到运行目录",
   CRITIC: "设计评审（只审不写）：读运行目录 design.md 对照需求逐条核对（需求覆盖/技术可行），产出 critic.md（## 覆盖矩阵：需求要点 ↔ 设计对应；## 阻断项：不解决就不能进计划的问题，每项一行 `- [ ] 描述`，无则写「无」——节用 markdown 标题，缺节不放行；阻断项会被引擎解析并打回 DESIGN）",
@@ -893,7 +893,7 @@ export function fmtUsage(u: { input: number; output: number }): string {
 }
 
 /** PLAN 产物校验：tasks.md 存在但无 checkbox 任务行 → 缺陷描述；否则 null（不存在 = 单步降级，非缺陷） */
-function planDefect(runDir: string): string | null {
+export function planDefect(runDir: string): string | null {
   const p = join(runDir, "tasks.md");
   if (!existsSync(p)) return null;
   return hasCheckboxTasks(readFileSync(p, "utf8")) ? null : TASKS_FORMAT_DEFECT;

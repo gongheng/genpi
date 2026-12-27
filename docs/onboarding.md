@@ -92,6 +92,7 @@
 | `src/engine/ledger.ts` | 208 | 台账：runId 生成（title slug）/run.json 读写/phase-history append（含 usage）/会话滚动摘要 | 2/12/24 |
 | `src/engine/loop-engine.ts` | 840 | ★核心深模块：drive 循环/GATE 死等/budget（连续语义）/steering/中断/tier 链路由与豁免/pinned 验收注入/worktree 依赖引导/用量落账/PLAN 产物校验与 IMPLEMENT 入口三态/ops EXECUTE 指令/批准即合并编排/门禁策略自动批准（#approveMr 共用） | 3/6/13/15/19/20/21/23/24/25/30/31/32 |
 | `src/engine/tasks.ts` | 45 | tasks.md 未勾选任务解析/回写勾选/验收命令提取（pinned 源） | — |
+| `src/engine/node.ts` | 191 | P3 节点出口：`genpi node` 单节点直跑（解析/路径校验/指令组装/StepSpec 装配/strict） | 16/36 |
 | `src/engine/worktree.ts` | 162 | ensureWorktree（created 标志+setup 引导）/mrPreview(提交完整性+批准后果告知)/pushAndMr(降级)/mergeAndClean(批准即合并：rebase 合并→确认 MERGED→本地/远端清理)/planCleanup+executeCleanup | 5/8/14/31 |
 | `src/agent/step-runner.ts` | 373 | **pi SDK 唯一适配点**：StepSpec→AgentSession→事件流；证据交叉校验+恒真式审计+产物存在性+用量聚合 | 4/4a/16/17/24a |
 | `src/resources/` | 12 md | 方法论按状态注入 + preamble 常驻；缺失降级不崩溃 | 10 |

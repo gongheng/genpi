@@ -24,6 +24,10 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi stats [--json]        台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量——纪律价值的实测数字
   genpi --demo-run            无模型演示模式（无需凭证）
   genpi --selftest            自检：数据根/配置/方法论资源/SDK
+  genpi node <STATE> [需求] [--in <路径>] [--out <目录>] [--strict] [--cd <目录>]
+                              单节点直跑：CLARIFY/DESIGN/PLAN/REVIEW/RESEARCH/CRITIC 当独立 agent 用——
+                              不建 run、无门禁、无台账；PLAN/CRITIC 须 --in 指向 design.md；--strict 开节校验
+                              （exit：0 成功 / 1 步骤失败 / 2 用法错误 / 3 产物缺陷）
   genpi acp                    ACP v1 agent（stdio NDJSON）——供 Zed 等 ACP 客户端的 Agent Panel 接入（README「在 Zed 中使用」）
   genpi --version | --help
 
@@ -93,6 +97,11 @@ export async function main(argv: string[]): Promise<number> {
   if (argv.includes("--help") || argv.includes("-h") || argv[0] === "help") {
     console.log(HELP_TEXT);
     return 0;
+  }
+  // P3 节点出口：genpi node <STATE> [需求] —— 单节点直跑（不建 run/无门禁/无台账）
+  if (argv[0] === "node") {
+    const { runNodeCli } = await import("./engine/node");
+    return runNodeCli(argv.slice(1));
   }
   if (argv.includes("--demo-run")) {
     return runDemoMode();
