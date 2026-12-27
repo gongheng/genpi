@@ -14,7 +14,7 @@ afterEach(() => {
   dirs.length = 0;
 });
 
-const ctx = (projectRoot = "/p"): MapContext => ({ yaml: createYamlFilter(), gateTaught: false, projectRoot });
+const ctx = (projectRoot = "/p"): MapContext => ({ yaml: createYamlFilter(), projectRoot });
 const text = (u: SessionUpdate): string => (u.sessionUpdate === "agent_message_chunk" && u.content.type === "text" ? u.content.text : "");
 
 describe("ACP mapper（纯映射）", () => {
@@ -88,7 +88,7 @@ describe("ACP mapper（纯映射）", () => {
     expect(h.push("结果\n```yaml\nok: true\n```")).toBe("结果\n");
   });
 
-  it("⑦ mapEngineEvent：思考/文本（messageId 按步骤）/工具/步摘要/❓/门禁（首门禁带教学）/✔/⏹/⚠ 与停点；不发的事件 → []", () => {
+  it("⑦ mapEngineEvent：思考/文本（messageId 按步骤）/工具/步摘要/❓/门禁（每次带批准后果与操作提示）/✔/⏹/⚠ 与停点；不发的事件 → []", () => {
     const root = mkdtempSync(join(tmpdir(), "genpi-acp-mapper-"));
     dirs.push(root);
     mkdirSync(join(root, ".genpi", "runs", "20260101-feature-x"), { recursive: true });
@@ -114,14 +114,18 @@ describe("ACP mapper（纯映射）", () => {
       updates: [{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "❓ 要手机号登录吗？\n（直接回复本消息即可；模板题可整段复制修改后发回）" } }],
       stop: "question",
     });
-    // 门禁：首次带 a/c/r/p 教学 + 行数元信息；gateTaught 后一行
+    // 门禁：审批对象行数 + 默认批准后果 + 每次都有 a/c/r/s/p 操作提示（不再只首门禁教学）
     const g1 = mapEngineEvent({ type: "gate_opened", runId: "r", gate: "GATE_DESIGN", artifactPath: "20260101-feature-x/design.md" }, c);
     expect(g1.stop).toBe("gate");
-    expect(text(g1.updates[0])).toBe("⏸ GATE GATE_DESIGN · 审批对象: 20260101-feature-x/design.md（4 行）\n回复 a 批准 · c <修改意见> 要求修改 · r 终止 · s 搁置稍后 · p 预览内容");
-    expect(c.gateTaught).toBe(false); // 由调用方置位
-    c.gateTaught = true;
+    expect(text(g1.updates[0])).toBe("⏸ GATE GATE_DESIGN · 审批对象: 20260101-feature-x/design.md（4 行）\n批准 = 设计定稿，进入计划与实施（PLAN）\n回复 a 批准 · c <修改意见> 要求修改 · r 终止 · s 搁置稍后 · p 预览内容");
     const g2 = mapEngineEvent({ type: "gate_opened", runId: "r", gate: "GATE_MR", artifactPath: "MR 变更摘要", preview: "提交：\n- feat: x" }, c);
-    expect(g2).toEqual({ updates: [{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⏸ GATE GATE_MR · 审批对象: MR 变更摘要" } }], stop: "gate" });
+    expect(g2).toEqual({ updates: [{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "⏸ GATE GATE_MR · 审批对象: MR 变更摘要\n回复 a 批准 · c <修改意见> 要求修改 · r 终止 · s 搁置稍后 · p 预览内容" } }], stop: "gate" });
+    // GATE_PROTOTYPE：批准后果 + 入口页 file:// 链接 + p 只预览源码（ACP 与 TUI 共享同一门禁块）
+    const gp = mapEngineEvent({ type: "gate_opened", runId: "r", gate: "GATE_PROTOTYPE", artifactPath: "20260101-feature-x/prototype/index.html" }, c);
+    const gpText = text(gp.updates[0]);
+    expect(gpText).toContain("批准 = 原型定稿归档");
+    expect(gpText).toContain(`视觉审阅（浏览器打开）：file://${root}/.genpi/runs/20260101-feature-x/prototype/index.html`);
+    expect(gpText).toContain("p 预览源码");
     expect(mapEngineEvent({ type: "run_done", runId: "r", summary: "完成", usage: { input: 1200, output: 300 } }, c)).toEqual({
       updates: [{ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "✔ 完成（全程 in 1.2k/out 300 tok）" } }],
       stop: "done",

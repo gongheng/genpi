@@ -5,7 +5,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { matchesKey } from "@earendil-works/pi-tui";
+import { Box, Markdown, matchesKey } from "@earendil-works/pi-tui";
 import pkg from "../../package.json" with { type: "json" };
 import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
@@ -20,7 +20,7 @@ import { UPGRADE_TOOL_NAME, chatToolPolicy, heuristicRoute, isQuestionShaped, pa
 import {
   GATE_PREVIEW_RE,
   GENPI_STOP_RE,
-  criticHint, applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, renderGateBlock, renderStepLiveView, renderWelcome 
+  criticHint, applyDelta, createStepLiveState, cutBoundary, fmtRoute, fmtStepDigest, formatHistoryLines, gateHint, prototypeEntryUrl, renderGateBlock, renderStepLiveView, renderWelcome 
 } from "./screens";;
 
 export const VERSION = pkg.version; // 单源：package.json（消 dual-maintenance 漂移）
@@ -427,7 +427,6 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
 
   /** 门禁预览文本（p 命令按需拉取；GATE_MR 用引擎 diff 统计，文件型门禁读头部）。 */
   let gatePreviewText: () => string = () => "（无预览）";
-  let gateTaught = false; // 首门禁带 a/c/r/p 教学，此后 1 行化（T26）
   let criticTaught = false; // 契约 35：首见 CRITIC 一行教学
 
   function handleGate(gate: string, artifactPath: string, preview?: string, consequence?: string, rounds?: number, roundsCap?: number): void {
@@ -435,9 +434,10 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     status(`${currentPath} · ${gate} · 等待审批${rounds ? ` · 已打回 ${rounds}/${roundsCap ?? 3}` : ""}`);
     gatePreviewText = () => preview ?? artifactPreview(opts.projectRoot, artifactPath);
     const meta = gateMetaNote(opts.projectRoot, artifactPath);
-    // 不倒产物正文（防刷屏）；预览由 p 拉取；首门禁两行含教学，后续一行（T26）；GATE_MR 后果行默认可见（交互 P1）
-    say(renderGateBlock({ gate, artifact: `${artifactPath}${meta}`, ...(consequence ? { consequence } : {}) }, !gateTaught));
-    gateTaught = true;
+    // 不倒产物正文（防刷屏）；预览由 p 拉取；每次门禁都带批准后果与 a/c/r/s/p 操作提示；
+    // GATE_PROTOTYPE 额外给出入口页 file:// 链接（浏览器视觉审阅——p 只打印 HTML 源码）
+    const viewUrl = prototypeEntryUrl(gate, opts.projectRoot, artifactPath);
+    say(renderGateBlock({ gate, artifact: `${artifactPath}${meta}`, ...(consequence ? { consequence } : {}), ...(viewUrl ? { viewUrl } : {}) }));
     if (rounds) say(`⏱ 该门禁已打回 ${rounds}/${roundsCap ?? 3} 次——再次打回超限将转 stopped（--resume 可重开门禁）`);
   }
 
@@ -732,11 +732,14 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
   const genpiExtension = (pi: ExtensionAPI): void => {
     apiRef = pi;
     // T32 渲染通道：custom entry 无 renderer 不显示（addCustomEntryToChat 直接 return）——注册渲染器
-    // 用 CustomMessageComponent（与原 custom message 同组件，视觉一致），仅 entry_appended 单路径渲染
+    // 仅 entry_appended 单路径渲染。进度消息直接渲染 Box+Markdown（沿用 custom message 背景/主题），
+    // 不再套 CustomMessageComponent 的默认标签——界面不再出现 "[genpi/progress]" 这种内部类型名（实践反馈）
     const asText = (data: unknown): string => String((data as { text?: string } | undefined)?.text ?? "");
-    pi.registerEntryRenderer("genpi/progress", (entry) =>
-      new piSdk.CustomMessageComponent({ role: "custom", customType: "genpi/progress", content: asText(entry.data), display: true, timestamp: Date.parse(entry.timestamp) || Date.now() }),
-    );
+    pi.registerEntryRenderer("genpi/progress", (entry, _options, theme) => {
+      const box = new Box(1, 1, (t) => theme.bg("customMessageBg", t));
+      box.addChild(new Markdown(asText(entry.data), 0, 0, piSdk.getMarkdownTheme(), { color: (t) => theme.fg("customMessageText", t) }));
+      return box;
+    });
     // genpi/user 回显：用 pi 原生 UserMessageComponent——与真用户消息同款视觉（userMessageBg 主题高亮），
     // › 前缀保留以区分「genpi 回显」与「闲聊透传的原生渲染」（防 T32 式双重渲染混淆）
     pi.registerEntryRenderer("genpi/user", (entry) =>

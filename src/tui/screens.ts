@@ -1,5 +1,7 @@
 // 聊天消息格式化纯函数（state → string，可测；app.ts 嵌入 pi InteractiveMode 呈现）。
 // 契约：不出现任何"选项/编号"语义——路径由模型自动判断，用户只管描述需求。
+import { isAbsolute, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { truncateToVisualLines } from "@earendil-works/pi-coding-agent";
 import type { GateScreenState } from "../types";
 
@@ -65,16 +67,52 @@ export function criticHint(): string {
   return DIM("ℹ CRITIC 设计评审：reviewer 角色对照需求核 design.md——有阻断项自动打回重写，无阻断项按门禁策略放行，此步不等待人工");
 }
 
-/** 门禁操作提示（一行）：聊天命令驱动，无模态弹窗（防误触）。 */
-export function gateHint(): string {
-  return DIM("回复 a 批准 · c <修改意见> 要求修改 · r 终止 · s 搁置稍后 · p 预览内容");
+/** 门禁操作提示（一行）：聊天命令驱动，无模态弹窗（防误触）。
+ *  原型门禁的 p 只打印 HTML 源码前 12 行——视觉审阅靠门禁块里的 file:// 浏览器入口。 */
+export function gateHint(gate?: string): string {
+  return DIM(`回复 a 批准 · c <修改意见> 要求修改 · r 终止 · s 搁置稍后 · p ${gate === "GATE_PROTOTYPE" ? "预览源码" : "预览内容"}`);
 }
 
-/** 门禁块：首门禁两行（含 a/c/r/s/p 教学），此后一行紧凑——不倒产物正文，预览用 p 按需拉取（T26）。 */
-export function renderGateBlock(s: GateScreenState, showHint = true): string {
+/** 批准后果默认文案：每道门禁都说明“批准之后进入哪里/发生什么”。
+ *  引擎给出 consequence 的（GATE_MR 动态后果、T2/大变更风险）以引擎文案为准。
+ *  背景（2026-12-27 实践反馈）：GATE_PROTOTYPE 只显示“审批对象 + 行数”，用户不知道批准意味着什么。 */
+export function gateApproveNote(gate: string): string | undefined {
+  switch (gate) {
+    case "GATE_REQ":
+      return "批准 = 确认需求规格，进入设计（DESIGN）";
+    case "GATE_DESIGN":
+      return "批准 = 设计定稿，进入计划与实施（PLAN）";
+    case "GATE_PRD":
+      return "批准 = 需求文档定稿，run 完成（DONE）";
+    case "GATE_PROTOTYPE":
+      return "批准 = 原型定稿归档，供后续 feature 实施作为视觉契约（DONE）";
+    default:
+      return undefined;
+  }
+}
+
+/** 原型门禁的视觉审阅入口：入口页的 file:// URL（相对路径按 <项目根>/.genpi/runs 解析）。
+ *  非原型门禁/不可解析返回 undefined——不在其它门禁上暴露无意义的本地文件链接。 */
+export function prototypeEntryUrl(gate: string, projectRoot: string, artifactPath: string): string | undefined {
+  if (gate !== "GATE_PROTOTYPE" || !artifactPath) return undefined;
+  try {
+    const abs = isAbsolute(artifactPath) ? artifactPath : join(projectRoot, ".genpi", "runs", artifactPath);
+    return pathToFileURL(abs).href;
+  } catch {
+    return undefined;
+  }
+}
+
+/** 门禁块：审批对象 + 批准后果 + 原型浏览器入口 + 操作提示。每道门禁都带提示（不再只在首门禁教学一次——
+ *  实践反馈：长会话到 GATE_PROTOTYPE 时早已忘记 a/c/r/s/p 各做什么）。不倒产物正文，预览用 p 按需拉取。 */
+export function renderGateBlock(s: GateScreenState): string {
   const head = `${ACCENT("⏸ GATE")} ${BOLD(s.gate)} ${DIM("· 审批对象: " + s.artifact)}`;
-  const lines = s.consequence ? [head, s.consequence] : [head]; // 交互 P1：批准后果默认可见（GATE_MR）
-  return showHint ? [...lines, gateHint()].join("\n") : lines.join("\n");
+  const lines = [head];
+  const consequence = s.consequence ?? gateApproveNote(s.gate);
+  if (consequence) lines.push(consequence);
+  if (s.viewUrl) lines.push(`视觉审阅（浏览器打开）：${s.viewUrl}`);
+  lines.push(gateHint(s.gate));
+  return lines.join("\n");
 }
 
 /** /genpi log：phase-history 尾部格式化（一行一事件：时分秒 from→to event · note）——T30 观测性。 */

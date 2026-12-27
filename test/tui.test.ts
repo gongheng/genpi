@@ -205,11 +205,12 @@ describe("队列命令解析（契约 33）", () => {
 });
 
 describe("门禁块后果行（交互 P1）", () => {
-  it("⑦ GATE_MR 携 consequence 时默认可见；缺省不渲染", () => {
+  it("⑦ GATE_MR 携 consequence 时以引擎文案为准；其余门禁渲染默认批准后果", () => {
     const withC = renderGateBlock({ gate: "GATE_MR", artifact: "MR 变更摘要", consequence: "批准 = 推送分支 → 建 PR → 自动 rebase 合并" });
     expect(withC).toContain("批准 = 推送分支");
     expect(withC).toContain("a 批准");
     const without = renderGateBlock({ gate: "GATE_DESIGN", artifact: "design.md（4 行）" });
-    expect(without.split("\n")).toHaveLength(2); // 头 + 教学行
+    expect(without).toContain("批准 = 设计定稿，进入计划与实施（PLAN）");
+    expect(without.split("\n")).toHaveLength(3); // 头 + 默认批准后果 + 操作提示
   });
 });

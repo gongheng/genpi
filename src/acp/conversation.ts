@@ -96,7 +96,7 @@ export class Conversation {
     private deps: ConversationDeps,
     private sendUpdate: (u: SessionUpdate) => void,
   ) {
-    this.ctx = { yaml: createYamlFilter(), gateTaught: false, projectRoot: deps.projectRoot };
+    this.ctx = { yaml: createYamlFilter(), projectRoot: deps.projectRoot };
     this.#booted = deps.bootstrap({
       projectRoot: deps.projectRoot,
       home: deps.home,
@@ -476,7 +476,6 @@ export class Conversation {
     for (const u of r.updates) this.emit(u);
     switch (e.type) {
       case "gate_opened":
-        this.ctx.gateTaught = true; // 首门禁已带 a/c/r/p 教学（mapper 在置位前渲染）
         this.#phase = "gate";
         this.currentRunId = e.runId;
         this.gatePreview = () => e.preview ?? artifactPreview(this.deps.projectRoot, e.artifactPath); // p 命令按需拉取（MR 用引擎 diff 统计，文件型取头部）

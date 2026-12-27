@@ -6,6 +6,7 @@ import {
   fmtStepDigest,
   formatHistoryLines,
   gateHint,
+  prototypeEntryUrl,
   renderGateBlock,
   renderHeader,
   renderStepLiveView,
@@ -56,26 +57,32 @@ describe("chat screens（无选项语义）", () => {
     expect(fmtRoute("ops", "清理分支", "model", { tier: "t1", waive: false })).not.toContain("豁免澄清");
   });
 
-  it("门禁块紧凑不刷屏：无产物正文，含 a/c/r/p 命令说明", () => {
+  it("门禁块不刷屏：审批对象 + 批准后果 + 操作提示（每次门禁都提示）", () => {
     const out = renderGateBlock({ gate: "GATE_DESIGN", artifact: "design.md（23 行）" });
     expect(out).toContain("GATE_DESIGN");
     expect(out).toContain("design.md（23 行）");
     expect(out).not.toContain("# 设计"); // 不倒产物正文（防刷屏）
-    expect(out.split("\n")).toHaveLength(2); // 紧凑两行
+    expect(out).toContain("批准 = 设计定稿，进入计划与实施（PLAN）"); // 默认批准后果（不必等引擎给 consequence）
+    expect(out.split("\n")).toHaveLength(3); // 头 + 批准后果 + 操作提示
     expect(out).toMatch(/a 批准/);
     expect(out).toMatch(/c <修改意见>/);
     expect(gateHint()).toContain("r 终止");
     expect(gateHint()).toContain("p 预览"); // 预览按需拉取
   });
+  it("GATE_PROTOTYPE：批准后果 + 浏览器 file:// 入口；p 明确只预览源码（实践反馈 2026-12-27）", () => {
+    expect(prototypeEntryUrl("GATE_PROTOTYPE", "/repo", "r1/prototype/index.html")).toBe("file:///repo/.genpi/runs/r1/prototype/index.html");
+    expect(prototypeEntryUrl("GATE_DESIGN", "/repo", "r1/design.md")).toBeUndefined();
+    const out = renderGateBlock({ gate: "GATE_PROTOTYPE", artifact: "r1/prototype/index.html（229 行）", viewUrl: prototypeEntryUrl("GATE_PROTOTYPE", "/repo", "r1/prototype/index.html") });
+    expect(out).toContain("批准 = 原型定稿归档");
+    expect(out).toContain("视觉审阅（浏览器打开）：file:///repo/.genpi/runs/r1/prototype/index.html");
+    expect(out).toMatch(/a 批准/); // 长会话到这道门仍有操作提示
+    expect(out).toContain("p 预览源码");
+    expect(out).not.toContain("<html"); // 门禁块不倒 HTML 正文
+  });
   it("criticHint（契约 35）：首见 CRITIC 一行教学——说明不等待人工", () => {
     expect(criticHint()).toContain("CRITIC 设计评审");
     expect(criticHint()).toContain("自动打回");
     expect(criticHint()).toContain("不等待人工");
-    // T26：首门禁教学一次，后续门禁 1 行化（无 hint 行）
-    const collapsed = renderGateBlock({ gate: "GATE_MR", artifact: "MR 变更摘要" }, false);
-    expect(collapsed.split("\n")).toHaveLength(1);
-    expect(collapsed).toContain("GATE_MR");
-    expect(collapsed).not.toMatch(/a 批准/); // 教学不重复
   });
 
   it("⑧ /genpi log 历史格式化（T30）：一行一事件，坏行跳过，空史提示", () => {

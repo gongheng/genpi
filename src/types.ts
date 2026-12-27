@@ -22,6 +22,8 @@ export interface GateScreenState {
   artifact: string;
   /** 批准后果说明（交互 P1：GATE_MR 默认可见；T2/大变更追加风险标注） */
   consequence?: string;
+  /** 视觉审阅入口（File URL）：GATE_PROTOTYPE 的入口页可直接在浏览器打开 */
+  viewUrl?: string;
 }
 
 // ---- 引擎子集（T3）----

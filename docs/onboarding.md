@@ -242,7 +242,7 @@ feature/bugfix 在 `.worktrees/<runId>/` 建独立分支（前缀 `feature/`）�
 2. **路由**：用户输入 → `parsePrefix`（无前缀）→ `classifyWithModel`（一次性内存会话判断 feature，可用 `models.router` 小快模型）→ `heuristicRoute` 兜底；
 3. **开 run**：`engine.start("feature", …)` → ledger.initRun 建 `runs/<id>/` → `ensureWorktree` 建隔离分支（记录 baseSha）→ `onCreated(runId)` 回调让 TUI 立即进入 run 相位；
 4. **CLARIFY**：`#runStep` 构造 StepSpec（状态指令+需求+preamble+clarify.md 方法论）→ StepRunner 建 pi 会话跑 → agent 追问以 `question` 事件流出 → `deps.ask()` 经 TUI 收答案 → 问答上下文累积注入后续步骤（≤5 轮，不扣预算）；
-5. **DESIGN**：产出 design.md 落 run 目录 → **CRITIC**（契约 35）：reviewer 角色独立会话评审设计，产出 critic.md（覆盖矩阵/阻断项节校验）——有未解决阻断项引擎打回 DESIGN（gateChangeBudget 有界）；`gates.design:"critic"` 通过即自动批准 → 进 GATE_DESIGN：status=gate，聊天流出紧凑门禁块（对象+行数），引擎死等；
+5. **DESIGN**：产出 design.md 落 run 目录 → **CRITIC**（契约 35）：reviewer 角色独立会话评审设计，产出 critic.md（覆盖矩阵/阻断项节校验）——有未解决阻断项引擎打回 DESIGN（gateChangeBudget 有界）；`gates.design:"critic"` 通过即自动批准 → 进 GATE_DESIGN：status=gate，聊天流出紧凑门禁块（对象+行数+批准后果+每次都在的操作提示），引擎死等；
 6. **用户回 `a`**：`decide(approve)` → currentState=PLAN → tasks.md 生成；
 7. **IMPLEMENT**：逐任务循环——每任务一个 step（工作目录=worktree，角色=implementer，注入 implement.md+git-workflow.md），完成即勾选；用户中途输入 = steering 回合内直注（工具轮间生效；间隙排队下一任务边界注入）；
 8. **VERIFY**：跑 pinned 固定验收命令与项目验证命令，`tool_execution_*` 真实记录与自报 exitCode 交叉校验（恒真式构造拒绝）；失败扣 budget 转 DEBUG 诊断→修复→再验证（3 次累计耗尽转 stopped）；
