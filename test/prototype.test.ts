@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { extractHtmlRefs, pageLinkDefects, prototypeLinkDefect, refNeedsLocalCheck } from "../src/engine/prototype";
+import { ensureTempGitignored, extractHtmlRefs, pageLinkDefects, prototypeLinkDefect, refNeedsLocalCheck, screenshotsDir } from "../src/engine/prototype";
 
 function mkProto(pages: Record<string, string>): string {
   const dir = join(tmpdir(), `genpi-proto-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
@@ -68,5 +68,39 @@ describe("原型死链校验（PROTOTYPE 产物机器校验）", () => {
     });
     expect(prototypeLinkDefect(broken)).toContain('死链 "nope.html"');
     rmSync(broken, { recursive: true, force: true });
+  });
+});
+
+describe("截图目录（.temp/genpi/<runId>）与幂等 gitignore", () => {
+  it("⑭ ensureTempGitignored：无文件创建/已有追加/已含 .temp 幂等跳过/读失败不抛", () => {
+    const store = new Map<string, string>();
+    const io = {
+      read: (p: string) => { const c = store.get(p); if (c === undefined) throw new Error("ENOENT"); return c; },
+      write: (p: string, c: string) => void store.set(p, c),
+    };
+    const root = "/proj-x";
+    const gi = `${root}/.gitignore`;
+    // 无 .gitignore → 创建
+    expect(ensureTempGitignored(root, io)).toBe(true);
+    expect(store.get(gi)).toContain(".temp/");
+    // 已含 → 幂等跳过（不再写入）
+    const before = store.get(gi);
+    expect(ensureTempGitignored(root, io)).toBe(false);
+    expect(store.get(gi)).toBe(before);
+    // 已有 .gitignore（无 .temp）→ 追加且保留原内容
+    store.set(gi, "node_modules/\n");
+    expect(ensureTempGitignored(root, io)).toBe(true);
+    expect(store.get(gi)).toContain("node_modules/");
+    expect(store.get(gi)).toContain(".temp/");
+    // 读失败 = 文件不存在 → 创建分支照常成功
+    const noread = { read: () => { throw new Error("ENOENT"); }, write: () => void store.set("/proj-y/.gitignore", ".temp/\n") };
+    expect(ensureTempGitignored("/proj-y", noread)).toBe(true);
+    // 写失败（fs 异常）→ false 不抛
+    const broken = { read: () => "node_modules/\n", write: () => { throw new Error("disk"); } };
+    expect(ensureTempGitignored("/proj-z", broken)).toBe(false);
+  });
+
+  it("⑮ screenshotsDir：项目根 .temp/genpi/<runId>/ 单一根目录", () => {
+    expect(screenshotsDir("/proj", "20261227-1800-prototype-x")).toBe("/proj/.temp/genpi/20261227-1800-prototype-x");
   });
 });

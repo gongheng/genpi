@@ -34,14 +34,14 @@
 > 死链/入口页由引擎机器校验（不走浏览器）；下面是渲染层自检——写完不知道渲染出来什么样 = 盲交。
 
 1. **检测**：`playwright-cli --version`。不可用则在结果块 summary 提示「跑 `npm i -g @playwright/cli@latest` 启用视觉自检」，跳过本节不阻塞（不代装软件）
-2. **会话配置（file: 协议门槛，实测必踩）**：`file:` 协议默认被 playwright-cli 屏蔽——先在运行目录写 `.pw-config.json`：`{"allowUnrestrictedFileAccess": true, "outputDir": "<运行目录>/prototype/screenshots"}`；`open` 时带 `--config=<该文件>`。**注意：`--config` 只在 open（建会话）时生效——会话是 daemon，后续命令一律不带**
+2. **会话配置（file: 协议门槛，实测必踩）**：`file:` 协议默认被 playwright-cli 屏蔽——先在**截图目录**（引擎指令已给出绝对路径，形如 `<项目根>/.temp/genpi/<runId>/`——已自动加入 .gitignore，可随时 rm -rf 整体删除）写 `.pw-config.json`：`{"allowUnrestrictedFileAccess": true, "outputDir": "<截图目录>"}`；`open` 时带 `--config=<该文件>`。**注意：`--config` 只在 open（建会话）时生效——会话是 daemon，后续命令一律不带**
 3. **每页两档截图**（命令序列实测可用）：
    ```bash
    playwright-cli --config=<运行目录>/.pw-config.json open "file://<页面绝对路径>"
    playwright-cli resize 375 812
-   playwright-cli screenshot --filename=<运行目录>/prototype/screenshots/<页名>-375.png
+   playwright-cli screenshot --filename=<截图目录>/<页名>-375.png
    playwright-cli resize 1440 900
-   playwright-cli screenshot --filename=<运行目录>/prototype/screenshots/<页名>-1440.png
+   playwright-cli screenshot --filename=<截图目录>/<页名>-1440.png
    playwright-cli console error   # 期望 "Errors: 0"——Tailwind CDN 未达/JS 报错会在这里现形
    playwright-cli close           # 每页关闭会话，下页重新 open（页面切换 = 新 open）
    ```

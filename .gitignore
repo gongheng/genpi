@@ -9,3 +9,6 @@ dist/
 
 # 私有禁词（来源项目代号等，不随开源分发）
 scripts/forbidden.local.txt
+
+# genpi 原型截图（临时渲染证据，可随时整体删除）
+.temp/

@@ -1,7 +1,7 @@
 // 原型死链校验（纯函数 + 测试面）：prototype/ 页面集的 href/src 相对链接 → 本地文件存在性。
 // "死链接等于页面不存在"从资源纪律升级为机器校验（与 PLAN checkbox / 节白名单同谱系）。
 // 无浏览器依赖：纯文本解析 + fs 存在性——渲染层自检（截图/console）归 playwright-cli 路线（资源面）。
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize, resolve } from "node:path";
 
 /** 提取 HTML 里的 href/src 取值（正则，不做 DOM 解析——原型页是单文件静态页，足够且零依赖）。 */
@@ -61,4 +61,43 @@ export function prototypeLinkDefect(protoDir: string): string | null {
   }
   if (pages <= 1) return "原型只有入口页（design-system.md 页面结构节列出的页面须逐页产出，相对链接互跳）";
   return defects.length > 0 ? defects.slice(0, 6).join("；") : null;
+}
+
+// ---------- 截图存放：.temp/genpi/<runId>/（幂等 gitignore，可整体删除） ----------
+
+/** 截图目录（runId 维度）：<项目根>/.temp/genpi/<runId>/——截图是一次性渲染证据（价值窗口只在 GATE 人审），
+ *  不进台账永久区（.genpi/runs），不散落（单一根目录），可随时 rm -rf 整体删除。 */
+export function screenshotsDir(projectRoot: string, runId: string): string {
+  return join(projectRoot, ".temp", "genpi", runId);
+}
+
+/** 确保 <项目根>/.gitignore 含 .temp/（幂等追加；不存在则创建）——写入失败不阻塞（最坏情况：截图未被忽略，用户手动加）。 */
+export function ensureTempGitignored(
+  projectRoot: string,
+  io: { read?: (path: string) => string; write?: (path: string, content: string) => void } = {},
+): boolean {
+  const gi = join(projectRoot, ".gitignore");
+  const marker = ".temp/";
+  const note = "# genpi 原型截图（临时渲染证据，可随时整体删除）";
+  const rd = io.read ?? ((p: string) => readFileSync(p, "utf8"));
+  const wr = io.write ?? ((p: string, c: string) => appendFileSync(p, c));
+  try {
+    // 存在性以 read 判定（可注入）：不存在/不可读 = 创建分支
+    let content: string | null = null;
+    try {
+      content = rd(gi);
+    } catch {
+      content = null;
+    }
+    if (content !== null) {
+      if (content.split("\n").some((l) => l.trim() === marker || l.trim() === ".temp")) return false; // 已忽略：幂等跳过
+      const sep = content.endsWith("\n") || content === "" ? "" : "\n";
+      wr(gi, `${content}${sep}\n${note}\n${marker}\n`);
+      return true;
+    }
+    wr(gi, `${note}\n${marker}\n`);
+    return true;
+  } catch {
+    return false;
+  }
 }

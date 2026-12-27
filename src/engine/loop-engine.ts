@@ -9,7 +9,7 @@ import { chainFor, gateAutoReason, isValidState, PATHS, roleFor, type PathDef } 
 import { isStackTrace } from "../router";
 import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, taskAcceptanceCommands, tick, traceDefect } from "./tasks";
 import { ARTIFACT_FILE, artifactDefect, criticBlockedItems, readCriticVerdict } from "./artifacts";
-import { prototypeLinkDefect } from "./prototype";
+import { ensureTempGitignored, prototypeLinkDefect, screenshotsDir } from "./prototype";
 import { VERIFY_SECTION, emptyFactsTemplate, trimFactsForInjection } from "./facts";
 import { masksExitCode } from "../agent/step-runner";
 
@@ -182,6 +182,10 @@ export class LoopEngine {
         throw e; // 调用方（TUI）自报 ⚠
       }
     }
+    if (def.id === "prototype") {
+      // 截图目录进 .temp/（幂等 gitignore）：截图是一次性渲染证据，不进台账永久区——用户可随时整体删除
+      try { ensureTempGitignored(this.deps.projectRoot) } catch { /* gitignore 写失败非致命：截图未被忽略，用户可手动加（幂等：下次 run 重试） */ }
+    }
     await this.drive(runDir, def);
     return runId;
   }
@@ -248,6 +252,9 @@ export class LoopEngine {
     }
     rec.status = "active";
     await this.deps.ledger.writeRun(runDir, rec);
+    if (def.id === "prototype") {
+      try { ensureTempGitignored(this.deps.projectRoot) } catch { /* gitignore 写失败非致命：截图未被忽略，用户可手动加（幂等：下次 run 重试） */ }
+    }
     await this.drive(runDir, def);
   }
 
@@ -1026,6 +1033,7 @@ export class LoopEngine {
       tier === "t2" && state === "DESIGN" ? "# T2 高风险（契约 20）：design.md 必须含「回滚预案」节——失败如何回退、影响面与止血步骤" : "",
       tier === "t2" && state === "REVIEW" ? "# T2 高风险（契约 20）：审查在 spec/quality 两轴外增加安全轴——认证/鉴权/加密/注入/越权/敏感信息泄露" : "",
       ARTIFACT_STATES.has(state) ? "# 产物文档标题用简短动宾短语概括目标（≤12字），禁止照抄需求原话" : "",
+      state === "PROTOTYPE" ? `# 截图目录（playwright 截图输出到这里，已自动加入 .gitignore，可随时 rm -rf 整体删除）：${screenshotsDir(this.deps.projectRoot, runId)}` : "",
       (state === "IMPLEMENT" || state === "FIX") && existsSync(join(runDir, "diagnosis-latest.md"))
         ? "# 上次验证失败诊断（DEBUG 产出）：读运行目录 diagnosis-latest.md，按诊断修复，完成后删除该文件" 
         : "",
