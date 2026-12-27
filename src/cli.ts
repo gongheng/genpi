@@ -1,7 +1,7 @@
 // genpi 入口：数据根独立 → 配置 → pi 扩展继承清理 → 凭证检查 → TUI；install/uninstall/list/update 顶层命令（对齐 pi 习惯）/--resume/--demo-run/--selftest/runs/clean
 import { spawnSync } from "node:child_process";
 import type { StandaloneState } from "./engine/node";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,7 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi --resume <runId>      从台账恢复中断的循环
   genpi runs [--active]       列出台账 run（可续跑在前；--active 只列可续跑）——runId 由此获取
   genpi stats [--json]        台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量——纪律价值的实测数字
+  genpi facts                 项目事实卡查看（.genpi/facts.md——已验证命令自动记录 + 手工区；每 step 自动注入）
   genpi --demo-run            无模型演示模式（无需凭证）
   genpi --selftest            自检：数据根/配置/方法论资源/SDK
   genpi node <STATE> [需求] [--in <路径>] [--out <目录>] [--strict] [--cd <目录>]
@@ -156,6 +157,16 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
     return runsCli(args.activeOnly, projectRoot);
+  }
+  if (argv[0] === "facts") {
+    // 契约 37：项目事实卡查看（只读）——VERIFY 通过的验收命令自动记录，手工区随便写
+    const factsPath = join(process.cwd(), ".genpi", "facts.md");
+    if (!existsSync(factsPath)) {
+      console.log("（还没有 .genpi/facts.md——首个 feature run 的 VERIFY 通过后会自动记录验收命令；也可手工创建，每个 step 会自动注入）");
+      return 0;
+    }
+    console.log(readFileSync(factsPath, "utf8"));
+    return 0;
   }
   if (argv[0] === "stats") {
     // 契约 34：台账只读聚合（首验通过率/门禁驳回/预算烧毁…）——不依赖 git 与模型凭证

@@ -3,7 +3,7 @@
 import { basename, join } from "node:path";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { ResolvedConfig } from "../config";
-import type { EngineEvent, GateDecision, PathId, RunId, RunRecord, StateId, StepEvent, StepResult, StepRunner, StepSpec, Tier } from "../types";
+import type { CommandEvidence, EngineEvent, GateDecision, PathId, RunId, RunRecord, StateId, StepEvent, StepResult, StepRunner, StepSpec, Tier } from "../types";
 import type { Ledger } from "./ledger";
 import { chainFor, gateAutoReason, isValidState, PATHS, roleFor, type PathDef } from "./paths";
 import { extractAcceptanceCommands, hasCheckboxTasks, parseUnchecked, TASKS_FORMAT_DEFECT, tick } from "./tasks";
@@ -564,6 +564,14 @@ export class LoopEngine {
           const u = this.runUsage.get(runId) ?? { input: 0, output: 0 };
           this.runUsage.set(runId, { input: u.input + result.usage.input, output: u.output + result.usage.output });
         }
+        // 契约 37：VERIFY 通过的验收命令 = 已被项目验证过的事实，自动记入 facts「已验证命令」节（去重、封顶 20 行）
+        if (state === "VERIFY" && result.evidence.length > 0) {
+          try {
+            this.#captureVerifiedCommands(result.evidence);
+          } catch {
+            /* 事实卡写失败不阻塞循环（facts 是增益不是纪律） */
+          }
+        }
         // T38/B3：契约 6 是「连续失败」语义——成功即重置该态 budget（VERIFY 例外见下）；
         // 旧实现 per-state 终身累计：IMPLEMENT 8 任务跨任务掽 3 次即 STOP，与契约 6 措辞不符。
         // VERIFY 不重置（其成功即离态，重置无意义——保留累计恰恰实现契约 23「fail budget 为诊断循环封顶」）
@@ -720,6 +728,34 @@ export class LoopEngine {
   }
 
   /** IMPLEMENT 入口格式修复：跑一步只重写 tasks.md（不改代码）。返回 null = 已修复可继续逐任务；返回 StepResult = 修复步失败或重写无效（fail）。 */
+  /** 契约 37：VERIFY 通过的验收命令记入项目事实卡 .genpi/facts.md「已验证命令」节（去重、20 行封顶）。
+   *  文件不存在则带模板创建；只动自动记录节，用户手写内容不碰。facts 是增益不是纪律——写失败由调用方吞。 */
+  #captureVerifiedCommands(evidence: CommandEvidence[]): void {
+    const factsPath = join(this.deps.projectRoot, ".genpi", "facts.md");
+    const SECTION = "## 已验证命令（引擎自动记录）";
+    const cap = "上限 20 行，超出按先进先出淘汰";
+    let content = existsSync(factsPath) ? readFileSync(factsPath, "utf8") : `# 项目事实卡\n\n手工维护区（构建/测试/lint 命令、代码约定、禁区文件——随便写）\n\n${SECTION}\n\n<!-- ${cap} -->\n`;
+    if (!content.includes(SECTION)) content += `\n${SECTION}\n\n<!-- ${cap} -->\n`;
+    const lines = content.split("\n");
+    const head = lines.findIndex((l) => l.trim() === SECTION);
+    if (head === -1) return;
+    const existing = new Set(lines.filter((l) => l.trim().startsWith("- `")).map((l) => l.trim()));
+    const fresh: string[] = [];
+    for (const ev of evidence) {
+      const cmd = ev.command.trim();
+      const line = `- \`${cmd}\``;
+      if (cmd && !existing.has(line) && !fresh.includes(line)) fresh.push(line);
+    }
+    if (fresh.length === 0) return;
+    // 插到节标题后（跳过 cap 注释与既有行），节内超 20 行先进先出淘汰
+    let insertAt = head + 1;
+    while (insertAt < lines.length && (lines[insertAt].trim().startsWith("<!--") || lines[insertAt].trim() === "" || lines[insertAt].trim().startsWith("- `"))) insertAt++;
+    const sectionLines = lines.slice(head + 1, insertAt).filter((l) => l.trim().startsWith("- `"));
+    const kept = [...sectionLines, ...fresh].slice(-20);
+    lines.splice(head + 1, insertAt - head - 1, "", ...kept, "");
+    writeFileSync(factsPath, lines.join("\n"));
+  }
+
   async #repairTasksFormat(runDir: string, runId: RunId, def: PathDef, request: string, worktree: string | undefined, tier: Tier | undefined): Promise<StepResult | null> {
     this.#emit({ type: "run_warning", runId, note: `IMPLEMENT 入口校验：${TASKS_FORMAT_DEFECT}——先重写清单再实施` });
     const fix = await this.#runStep(runDir, runId, def, "IMPLEMENT", request, worktree, `# ${TASKS_FORMAT_DEFECT}。先把 tasks.md 重写为该格式（保留原有任务内容与验收命令，不改代码），不要做其他事`, tier);
@@ -832,10 +868,15 @@ export class LoopEngine {
         }
       }
     }
+    // 契约 37：项目事实卡（.genpi/facts.md）注入——已验证的命令/项目约定随指令携带，模型不必每轮现场重新探索。
+    // 截断 2000 字防上下文膨胀（事实卡应保持精炼）；文件不存在 = 无注入（不创建，避免空模板噪音）。
+    const factsPath = join(this.deps.projectRoot, ".genpi", "facts.md");
+    const facts = existsSync(factsPath) ? readFileSync(factsPath, "utf8").slice(0, 2000) : "";
     return [
       `# 状态任务：${STATE_INSTRUCTIONS[state] ?? state}`,
       `# 需求：${request}`,
       `# 运行目录: ${runDir}`,
+      facts ? `# 项目事实（.genpi/facts.md——已验证过的命令与项目约定，直接用，勿重复探索）\n${facts}` : "",
       qa ? `# 已有问答上下文\n${qa}` : "",
       verifyPinned,
       parent ? `# 前轮上下文（承接 run，契约 24）\n前轮需求：${parent.request}\n前轮产物目录：${parent.runDir}——先读再动手${followupHint ? `；${followupHint}` : ""}` : "",

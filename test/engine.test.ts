@@ -1611,3 +1611,36 @@ describe("CRITIC 设计评审（契约 35，节点制衡）", () => {
 function engineDecide(w: ReturnType<typeof makeWorld>, runId: string) {
   return new LoopEngine(w.deps).decide(runId, { kind: "approve" });
 }
+
+describe("项目事实卡（契约 37）", () => {
+  it("㊿ facts 注入：.genpi/facts.md 内容随每步指令携带（2000 字截断语义）", async () => {
+    const w = makeWorld(() => ({ result: ok() }));
+    mkdirSync(join(w.projectRoot, ".genpi"), { recursive: true });
+    writeFileSync(join(w.projectRoot, ".genpi", "facts.md"), "# 项目事实卡\n- 测试命令：pnpm test\n");
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    expect(w.runner.calls.every((c) => c.instruction.includes("项目事实"))).toBe(true);
+    expect(w.runner.calls[0].instruction).toContain("pnpm test");
+    await engine.decide(runId, { kind: "approve" });
+  });
+
+  it("㊿b VERIFY 通过 → 验收命令自动记入 facts「已验证命令」节（去重/用户区不碰）", async () => {
+    const w = makeWorld((spec) => {
+      if (spec.state === "VERIFY") return { result: ok([], [{ command: "npm test", exitCode: 0, outputTail: "3 passed" }, { command: "node lint.js", exitCode: 0, outputTail: "clean" }]) };
+      return { result: ok() };
+    });
+    mkdirSync(join(w.projectRoot, ".genpi"), { recursive: true });
+    writeFileSync(join(w.projectRoot, ".genpi", "facts.md"), "# 项目事实卡\n\n手写：目录约定 README 优先\n");
+    const engine = new LoopEngine(w.deps);
+    const runId = await engine.start("feature", w.request);
+    await engine.decide(runId, { kind: "approve" });
+    await engine.decide(runId, { kind: "approve" });
+    const facts = readFileSync(join(w.projectRoot, ".genpi", "facts.md"), "utf8");
+    expect(facts).toContain("手写：目录约定 README 优先"); // 用户区不碰
+    expect(facts).toContain("## 已验证命令（引擎自动记录）");
+    expect(facts).toContain("- `npm test`");
+    expect(facts).toContain("- `node lint.js`");
+    void runId;
+    expect(facts.split("- `npm test`").length - 1).toBe(1); // 去重：同命令只记一次
+  });
+});
