@@ -1,5 +1,6 @@
 // genpi 入口：数据根独立 → 配置 → pi 扩展继承清理 → 凭证检查 → TUI；install/uninstall/list/update 顶层命令（对齐 pi 习惯）/--resume/--demo-run/--selftest/runs/clean
 import { spawnSync } from "node:child_process";
+import type { StandaloneState } from "./engine/node";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -28,7 +29,9 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
                               单节点直跑：CLARIFY/DESIGN/PLAN/REVIEW/RESEARCH/CRITIC 当独立 agent 用——
                               不建 run、无门禁、无台账；PLAN/CRITIC 须 --in 指向 design.md；--strict 开节校验
                               （exit：0 成功 / 1 步骤失败 / 2 用法错误 / 3 产物缺陷）
-  genpi acp                    ACP v1 agent（stdio NDJSON）——供 Zed 等 ACP 客户端的 Agent Panel 接入（README「在 Zed 中使用」）
+  genpi acp [--node <STATE>]   ACP v1 agent（stdio NDJSON）——供 Zed 等 ACP 客户端的 Agent Panel 接入；
+                              --node 指定后为单节点 agent（每个输入跑一次该节点，不建 run/无门禁），
+                              可在 Zed agent_servers 里按节点注册多个（如 genpi-review: args ["acp","--node","REVIEW"]）
   genpi --version | --help
 
 清理（干跑列示，--force 执行；台账 .genpi/runs 永久保留）：
@@ -111,12 +114,25 @@ export async function main(argv: string[]): Promise<number> {
   }
   // ACP 子命令（契约 29）：stdio NDJSON 承载 ACP v1，由 Zed agent_servers 等客户端拉起；SDK 仅在此分支动态加载
   if (argv[0] === "acp") {
-    if (argv.length > 1) {
-      console.error(`未知参数：${argv.slice(1).join(" ")}\n  用法：genpi acp（由 ACP 客户端如 Zed 经 stdio 拉起）`);
+    let nodeArg: string | undefined;
+    const rest: string[] = [];
+    for (let i = 1; i < argv.length; i++) {
+      if (argv[i] === "--node") nodeArg = argv[++i];
+      else rest.push(argv[i]);
+    }
+    if (rest.length > 0) {
+      console.error(`未知参数：${rest.join(" ")}\n  用法：genpi acp [--node <STATE>]（由 ACP 客户端如 Zed 经 stdio 拉起）`);
       return 2;
     }
+    if (nodeArg !== undefined) {
+      const { STANDALONE_STATES } = await import("./engine/node.js");
+      if (!(STANDALONE_STATES as readonly string[]).includes(nodeArg)) {
+        console.error(`--node 须为 ${STANDALONE_STATES.join("/")} 之一（得到「${nodeArg}」）`);
+        return 2;
+      }
+    }
     const { runAcpMode } = await import("./acp/acp.js");
-    return runAcpMode({ home: homedir() });
+    return runAcpMode({ home: homedir(), ...(nodeArg ? { node: nodeArg as StandaloneState } : {}) });
   }
   // 项目根按 git toplevel 解析：子目录启动不再误判「无 git」、产物不落子目录（2026-12-06 审查）
   const cwd = process.cwd();

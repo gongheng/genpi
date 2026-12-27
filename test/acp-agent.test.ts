@@ -182,7 +182,7 @@ describe("ACP agent（T2 引擎事件上线程）", () => {
     expect(text).toContain("⏸ GATE GATE_DESIGN");
     expect(text).toContain("design.md");
     expect(text).not.toMatch(/\x1b/);
-    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
+    expect(h.agent.sessions.get(sessionId)?.conversation?.phase).toBe("gate");
     const runs = await createFsLedger().listRuns(project);
     expect(runs).toHaveLength(1);
     expect(runs[0]).toMatchObject({ status: "gate", currentState: "GATE_DESIGN", tier: "t1", title: "加登录页" });
@@ -266,7 +266,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
   /** prompt 一条需求到首个门禁（回合 end_turn + 相位 gate），返回 runId */
   async function toFirstGate(sessionId: string, text: string): Promise<string> {
     expect((await h!.promptText(sessionId, text)).stopReason).toBe("end_turn");
-    expect(h!.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
+    expect(h!.agent.sessions.get(sessionId)?.conversation?.phase).toBe("gate");
     const project = h!.agent.sessions.get(sessionId)!.projectRoot;
     const [run] = await createFsLedger().listRuns(project);
     return run.id;
@@ -293,7 +293,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     expect(text).toContain("⏸ GATE GATE_MR"); // 批准后一路跑到 MR 门禁才结算回合
     expect(historyOf(project, runId)).toContain('"event":"gate_approve"');
     expect(runJson(project, runId)).toMatchObject({ status: "gate", currentState: "GATE_MR" });
-    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
+    expect(h.agent.sessions.get(sessionId)?.conversation?.phase).toBe("gate");
   });
 
   it("⑮b 门禁 prompt「s」：搁置（run → stopped 可续）——不入 decide（无 gate_approve；未知 kind 曾会落 approve 分支，交互 P0）", async () => {
@@ -308,7 +308,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     const hist = historyOf(project, runId);
     expect(hist).toContain('"event":"stopped"');
     expect(hist).not.toContain('"event":"gate_approve"'); // 决不落 decide：漏过去就是误合并
-    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("idle");
+    expect(h.agent.sessions.get(sessionId)?.conversation?.phase).toBe("idle");
   });
 
   it("⑯ prompt「c 补时区」：回 DESIGN 重跑再到 GATE_DESIGN；history 含 gate_request_changes + 意见；budget 不扣", async () => {
@@ -344,7 +344,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     const text = turnText(before);
     expect(text).toBe(artifactPreview(project, `${runId}/design.md`));
     expect(text).toContain("# 设计");
-    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
+    expect(h.agent.sessions.get(sessionId)?.conversation?.phase).toBe("gate");
     expect(runJson(project, runId).status).toBe("gate");
   });
 
@@ -359,7 +359,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     expect(r.stopReason).toBe("end_turn");
     expect(turnText(before)).toContain("a 批准");
     expect(runJson(project, runId)).toMatchObject({ status: "gate", currentState: "GATE_DESIGN" });
-    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("gate");
+    expect(h.agent.sessions.get(sessionId)?.conversation?.phase).toBe("gate");
   });
 
   it("⑲ GATE_MR prompt「a」：push 分支 + ✔ 消息含全程用量；run done；主树零污染", async () => {
@@ -378,7 +378,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     expect(historyOf(project, runId)).toContain("push_");
     expect(shCapture("git status --porcelain --untracked-files=no", project).out).toBe(""); // 契约 5
     expect(shCapture("git branch --list", bare).out).toContain(`feature/${runId}`);
-    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("idle");
+    expect(h.agent.sessions.get(sessionId)?.conversation?.phase).toBe("idle");
   });
 
   it("⑳ GATE_MR prompt「r」：人工终止；run rejected；end_turn", async () => {
@@ -394,7 +394,7 @@ describe("ACP agent（T3 门禁作答到 MR）", () => {
     expect(runJson(project, runId).status).toBe("rejected");
     expect(historyOf(project, runId)).toContain('"event":"gate_reject"');
     expect(shCapture("git branch --list", bare).out).not.toContain(`feature/${runId}`); // 终止不 push
-    expect(h.agent.sessions.get(sessionId)?.conversation.phase).toBe("idle");
+    expect(h.agent.sessions.get(sessionId)?.conversation?.phase).toBe("idle");
   });
 });
 
@@ -402,7 +402,7 @@ describe("ACP agent（T4 提问/中断/续跑/废弃/日志）", () => {
   const t1 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t1", waive: false, title, reason: "新功能", by: "model" });
   const t0 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t0", waive: false, title, reason: "微改动", by: "model" });
   const turnText = (before: number): string => textChunks(h!.updates.slice(before));
-  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation.phase;
+  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation?.phase;
   const notifyCancel = (sessionId: string): Promise<void> => h!.clientConn.agent.notify("session/cancel", { sessionId });
   const runJson = (project: string, runId: string): { status: string; currentState: string; budget: Record<string, number> } =>
     JSON.parse(readFileSync(join(project, ".genpi", "runs", runId, "run.json"), "utf8"));
@@ -588,7 +588,7 @@ describe("ACP agent（T5 回合打开期间的输入与并发护栏）", () => {
   const t1 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t1", waive: false, title, reason: "新功能", by: "model" });
   const t0 = (title: string): RouteRequestClassify => async () => ({ path: "feature", tier: "t0", waive: false, title, reason: "微改动", by: "model" });
   const turnText = (before: number): string => textChunks(h!.updates.slice(before));
-  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation.phase;
+  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation?.phase;
   /** .genpi/runs 下的 run 目录（active.lock 是文件不计） */
   const runDirs = (project: string): string[] =>
     readdirSync(join(project, ".genpi", "runs"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
@@ -693,7 +693,7 @@ describe("ACP agent（T5 回合打开期间的输入与并发护栏）", () => {
 
 describe("ACP agent（T6 chat 只读直答）", () => {
   const chat: RouteRequestClassify = async () => ({ path: "chat", tier: "t1", waive: false, title: "解释代码", reason: "只读问答", by: "model" });
-  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation.phase;
+  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation?.phase;
   const turnText = (before: number): string => textChunks(h!.updates.slice(before));
   const conversationMd = (project: string): string => join(project, ".genpi", "conversation.md");
 
@@ -915,7 +915,7 @@ describe("ACP agent（T7 连接关闭与崩溃可观测）", () => {
 
 describe("ACP agent（回合结算归属：并发的 chat 回合 / 缓冲补发与工作回合互不误结算）", () => {
   const chat: RouteRequestClassify = async () => ({ path: "chat", tier: "t1", waive: false, title: "解释代码", reason: "只读问答", by: "model" });
-  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation.phase;
+  const phaseOf = (sessionId: string): string | undefined => h!.agent.sessions.get(sessionId)?.conversation?.phase;
   const turnText = (before: number): string => textChunks(h!.updates.slice(before));
   /** 回合结算探针：done 在响应到达后（微任务冲刷后）为真 */
   const track = (p: Promise<{ stopReason: string }>): { p: Promise<{ stopReason: string }>; done: boolean } => {

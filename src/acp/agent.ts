@@ -6,6 +6,10 @@ import { isAbsolute } from "node:path";
 import type * as AcpSdk from "@agentclientprotocol/sdk";
 import type { AcpDeps } from "./acp";
 import { Conversation, type ConversationDeps } from "./conversation";
+import { buildNodeWelcome, runNodePrompt, type NodePromptCtx } from "./node-session";
+import { createResourceProvider } from "../resources";
+import { resolveConfig } from "../config";
+import { createPiStepRunner } from "../agent/step-runner";
 import { isResumable } from "../engine/ledger";
 import { crashLog } from "../safety";
 import { VERSION } from "../tui/app";
@@ -17,10 +21,15 @@ export interface SessionEntry {
   projectRoot: string;
   /** 启动目录与项目根不同（子目录按 git toplevel 解析）时的提示用 */
   cwd?: string;
-  conversation: Conversation;
+  /** 引擎循环会话（缺省）；P3 节点模式无引擎会话，用 nodeCtx */
+  conversation?: Conversation;
+  /** P3 节点模式（契约 36）：prompt 执行上下文（含 abort） */
+  nodeCtx?: NodePromptCtx;
   send(u: AcpSdk.SessionUpdate): void;
 }
 export type ResolvedAcpDeps = Required<AcpDeps> & { agentDir: string };
+/** node 模式注入面（仅 genpi acp --node 携带；与 Required<AcpDeps> 解耦——node/nodeRunner 不进必选域） */
+export type NodeResolvedAcpDeps = ResolvedAcpDeps & { node?: import("../engine/node").StandaloneState; nodeRunner?: import("../types").StepRunner };
 
 type Handler<P, R> = (ctx: { params: P }) => Promise<R> | R;
 
@@ -61,14 +70,14 @@ export function buildSessionSummary(o: { runs: RunRecord[]; recent: string[] }):
   return lines.join("\n");
 }
 
-export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, deps: ResolvedAcpDeps): { sessions: Map<string, SessionEntry>; closeAll(reason: string): Promise<void> } {
+export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, deps: NodeResolvedAcpDeps): { sessions: Map<string, SessionEntry>; closeAll(reason: string): Promise<void> } {
   const sessions = new Map<string, SessionEntry>();
   let client: AcpSdk.AgentContext | null = null;
   let closing: Promise<void> | null = null;
   /** 关闭全部会话（连接关闭）：幂等——重复调用共用同一次收尾（onConnect 钩子发起，runAcpMode 等它落账后再返回 0） */
   const closeAll = (reason: string): Promise<void> =>
     (closing ??= (async () => {
-      for (const s of sessions.values()) await s.conversation.shutdown(reason);
+      for (const s of sessions.values()) await s.conversation?.shutdown(reason); // node 模式无引擎会话
       sessions.clear();
     })());
   app.onConnect((conn) => {
@@ -105,14 +114,25 @@ export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, de
       chatSession: deps.chatSession,
       hasCredentials: () => deps.hasCredentials(deps.agentDir),
     };
-    const entry: SessionEntry = { id: sessionId, projectRoot, ...(fromSubdir ? { cwd } : {}), conversation: new Conversation(convDeps, send), send };
+    const entry: SessionEntry = { id: sessionId, projectRoot, ...(fromSubdir ? { cwd } : {}), send };
+    if (deps.node) {
+      // P3 节点模式：不建引擎会话/台账——单节点直跑（角色模型按 config.models，方法论/证据校验同引擎路径）
+      const config = resolveConfig(projectRoot, deps.agentDir);
+      const runner = deps.nodeRunner ?? createPiStepRunner({ models: config.models, persistStepSessions: config.persistStepSessions });
+      entry.nodeCtx = { state: deps.node, cwd: projectRoot, send, deps: { runner, resources: createResourceProvider() }, abort: () => runner.abort?.() };
+    } else {
+      entry.conversation = new Conversation(convDeps, send);
+    }
     sessions.set(sessionId, entry);
     return entry;
   }
+  const sendNodeWelcome = async (entry: SessionEntry): Promise<void> => {
+    entry.send({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: buildNodeWelcome(deps.node!, entry.projectRoot) } });
+  };
   const sendWelcome = async (entry: SessionEntry): Promise<void> => {
     let runs: RunRecord[] = [];
     try {
-      runs = await entry.conversation.ledger.listRuns(entry.projectRoot);
+      runs = (await entry.conversation?.ledger.listRuns(entry.projectRoot)) ?? [];
     } catch (e) {
       crashLog("acp", e, { home: deps.home });
     }
@@ -121,7 +141,7 @@ export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, de
       content: {
         type: "text",
         text: buildWelcome({
-          configWarnings: entry.conversation.config.warnings,
+          configWarnings: entry.conversation?.config.warnings ?? [],
           cwd: entry.cwd,
           projectRoot: entry.projectRoot,
           hasGit: deps.hasGit(entry.projectRoot),
@@ -131,6 +151,7 @@ export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, de
     });
   };
   const sendSummary = async (entry: SessionEntry): Promise<void> => {
+    if (!entry.conversation) return sendNodeWelcome(entry); // node 模式无台账，摘要即欢迎
     const [runs, recent] = await Promise.all([entry.conversation.ledger.listRuns(entry.projectRoot), entry.conversation.ledger.recentConversation(entry.projectRoot, 5)]);
     entry.send({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: buildSessionSummary({ runs, recent }) } });
   };
@@ -153,7 +174,7 @@ export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, de
       assertCwd(params.cwd); // mcpServers 忽略（未通告 mcpCapabilities，合规）
       const sessionId = "genpi-" + randomUUID();
       const entry = await createSession(sessionId, params.cwd);
-      afterResponse(entry, () => sendWelcome(entry));
+      afterResponse(entry, () => (deps.node ? sendNodeWelcome(entry) : sendWelcome(entry))); // node 模式无台账摘要
       return { sessionId };
     }),
   );
@@ -166,7 +187,7 @@ export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, de
         assertCwd(params.cwd);
         entry = await createSession(params.sessionId, params.cwd);
       }
-      afterResponse(entry, () => sendSummary(entry));
+      afterResponse(entry, () => (deps.node ? sendNodeWelcome(entry) : sendSummary(entry)));
       return {};
     }),
   );
@@ -180,6 +201,8 @@ export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, de
         .filter((b) => b.type === "text" || b.type === "resource_link")
         .map((b) => (b.type === "text" ? b.text : `[${b.name}] ${b.uri}`))
         .join("\n");
+      if (entry.nodeCtx) return runNodePrompt(entry.nodeCtx, text); // P3 节点模式：每个 prompt = 一次单节点直跑
+      if (!entry.conversation) throw acp.RequestError.internalError({}); // 两种会话面都不在 = 装配 bug
       return entry.conversation.send(text);
     }),
   );
@@ -187,7 +210,9 @@ export function registerAcpHandlers(acp: typeof AcpSdk, app: AcpSdk.AgentApp, de
   app.onNotification(
     acp.AGENT_METHODS.session_cancel,
     guard(async ({ params }: { params: AcpSdk.CancelNotification }) => {
-      sessions.get(params.sessionId)?.conversation.cancel();
+      const entry = sessions.get(params.sessionId);
+      entry?.nodeCtx?.abort?.(); // node 模式：中止当前步骤 runner
+      entry?.conversation?.cancel();
     }),
   );
   return { sessions, closeAll };

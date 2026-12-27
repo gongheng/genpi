@@ -12,8 +12,10 @@ import type { Bootstrapped, BootstrapOptions } from "../engine/bootstrap";
 import { UPGRADE_TOOL_NAME, chatToolPolicy, classifyWithModel, routeRequest } from "../router";
 import { applyTuiEnvDefaults } from "../tui/app";
 import type { PathId } from "../types";
-import { registerAcpHandlers, type SessionEntry } from "./agent";
+import { registerAcpHandlers, type ResolvedAcpDeps, type SessionEntry } from "./agent";
 import type { ChatSession, ChatSessionFactory } from "./conversation";
+import type { StandaloneState } from "../engine/node";
+import type { StepRunner } from "../types";
 
 export type { ChatSessionFactory } from "./conversation";
 export type RouteRequestClassify = Parameters<typeof routeRequest>[1];
@@ -28,6 +30,10 @@ export interface AcpDeps {
   chatSession?: ChatSessionFactory;
   hasCredentials?: (agentDir: string) => boolean;
   hasGit?: (projectRoot: string) => boolean;
+  /** P3 节点模式（契约 36）：genpi acp --node <STATE>——每个 prompt 跑一次单节点（不建 run/无门禁/无台账） */
+  node?: StandaloneState;
+  /** 节点 runner 注入（测试）；缺省每会话按 config.models 惰性创建 */
+  nodeRunner?: StepRunner;
 }
 
 /**
@@ -94,7 +100,10 @@ export async function createAcpApp(deps: AcpDeps = {}): Promise<AcpAgent> {
     agentDir,
   };
   const app = acp.agent({ name: "genpi" });
-  const { sessions, closeAll } = registerAcpHandlers(acp, app, resolved);
+  const withNode = resolved as ResolvedAcpDeps & { node?: StandaloneState; nodeRunner?: StepRunner };
+  if (deps.node) withNode.node = deps.node;
+  if (deps.nodeRunner) withNode.nodeRunner = deps.nodeRunner;
+  const { sessions, closeAll } = registerAcpHandlers(acp, app, withNode);
   return { app, sessions, agentDir, closeAll };
 }
 
