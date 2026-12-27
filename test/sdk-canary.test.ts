@@ -5,10 +5,11 @@
 //   - step-runner.test ⑮：tool_execution_* 事件形状（exitCode 在 structuredContent.exit_code，含 codemode 嵌套）
 //   - step-runner.test ⑰/⑱：证据缺字段诊断 / resolve 式中止回归（fake 会话钉 genpi 侧行为）
 //   - smoke-e2e.mjs：真模型全循环（含真实 abort 语义——需凭证，发布前必跑 npm run smoke:e2e）
-// 本文件：无模型可钉的边界——默认工具集 / codemode 激活 / AgentSession 形状 / 模型解析回落。
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+// 本文件：无模型可钉的边界——默认工具集 / codemode 激活 / AgentSession 形状 / 模型解析回落 / 声明与安装锁步（⑧）。
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 
 const dirs: string[] = [];
@@ -177,6 +178,39 @@ describe("SDK 金丝雀（真实 SDK、无模型——升级 pi 后此文件红�
     } finally {
       if (prevDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
       else process.env.PI_CODING_AGENT_DIR = prevDir;
+    }
+  });
+
+  it("⑧ 锁步（根除 ^ 漂移）：package.json 两处 pi 声明均为精确 X.Y.Z 且相等；已装 @earendil-works/pi-*（任意深度的 node_modules）全为声明版本且每包只一份——否则出现嵌套第二份 pi-tui（金丝雀测一份、TUI 跑另一份）", () => {
+    const root = fileURLToPath(new URL("..", import.meta.url));
+    const deps = (JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as { dependencies: Record<string, string> }).dependencies;
+    const sdk = deps["@earendil-works/pi-coding-agent"];
+    const tui = deps["@earendil-works/pi-tui"];
+    const exact = /^\d+\.\d+\.\d+$/;
+    expect(sdk, "pi-coding-agent 声明须为精确 X.Y.Z（^/~/范围会漂移）").toMatch(exact);
+    expect(tui, "pi-tui 声明须为精确 X.Y.Z（^/~/范围会漂移）").toMatch(exact);
+    expect(tui, "pi-tui 须与 pi-coding-agent 同版本").toBe(sdk);
+    // 遍历每个 node_modules（含任意深度的嵌套 node_modules）里的 @earendil-works/pi-*：包名 → 各处已装版本
+    const installed = new Map<string, string[]>();
+    (function walk(nm: string) {
+      for (const name of readdirSync(nm)) {
+        if (name.startsWith(".")) continue; // .bin / .package-lock.json
+        const dirs = name.startsWith("@") ? readdirSync(join(nm, name)).map((s) => join(nm, name, s)) : [join(nm, name)];
+        for (const dir of dirs) {
+          if (!statSync(dir).isDirectory()) continue;
+          if (dir.startsWith(join(nm, "@earendil-works", "pi-"))) {
+            const pkg = JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { name: string; version: string };
+            installed.set(pkg.name, [...(installed.get(pkg.name) ?? []), pkg.version]);
+          }
+          const nested = join(dir, "node_modules");
+          if (existsSync(nested)) walk(nested);
+        }
+      }
+    })(join(root, "node_modules"));
+    expect(installed.size, "前提：应至少装有一个 @earendil-works/pi-*（先 npm ci）").toBeGreaterThan(0);
+    for (const [name, versions] of installed) {
+      expect(versions, `${name} 装了 ${versions.length} 份（嵌套副本）：${versions.join(", ")}`).toHaveLength(1);
+      expect(versions[0], `${name} 已装版本须等于声明 ${sdk}`).toBe(sdk);
     }
   });
 });
