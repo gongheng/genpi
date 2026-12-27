@@ -714,14 +714,20 @@ export class LoopEngine {
       if (acc.length > 0 && this.deps.exec) {
         const failures: string[] = [];
         for (const cmd of acc) {
+          // 2026-12-27 自审：验收命令必须有界——watch 型命令（npm test --watch）不设超时会永久卡死引擎
+          const ac = new AbortController();
+          const timer = setTimeout(() => ac.abort(), 10 * 60_000);
           let r: { code: number; out: string };
           try {
-            r = await this.deps.exec(taskCwd, cmd);
+            r = await this.deps.exec(taskCwd, cmd, ac.signal);
           } catch (e) {
+            clearTimeout(timer);
             failures.push(`\`${cmd}\`（执行异常：${String(e).slice(0, 80)}）`);
             continue;
           }
-          if (r.code !== 0) failures.push(`\`${cmd}\`（exit ${r.code}）`);
+          clearTimeout(timer);
+          if (ac.signal.aborted) failures.push(`\`${cmd}\`（超时 10 分钟被中止）`);
+          else if (r.code !== 0) failures.push(`\`${cmd}\`（exit ${r.code}）`);
         }
         if (failures.length > 0) {
           const summary = `任务「${t.text}」验收失败当场拦截：${failures.join("；")}——当场修复本任务（不要勾选、不要推进下一任务）`;
@@ -779,7 +785,14 @@ export class LoopEngine {
     if (hit && Date.now() - hit.ts < 300_000) return hit.map;
     let map = "";
     try {
-      const r = await this.deps.exec(cwd, "git ls-files");
+      const ac = new AbortController();
+      const timer = setTimeout(() => ac.abort(), 15_000);
+      let r: { code: number; out: string };
+      try {
+        r = await this.deps.exec(cwd, "git ls-files", ac.signal);
+      } finally {
+        clearTimeout(timer);
+      }
       if (r.code === 0) {
         const files = r.out.split("\n").map((f) => f.trim()).filter(Boolean);
         if (files.length > 0) {

@@ -10,6 +10,20 @@
 - **复用税**：工作流技能不再随项目拷贝，装一次 genpi 处处可用。
 - **纪律可绕过**：门禁（GATE）、失败预算（fail budget）、两阶段 done、worktree 隔离由 **TypeScript 代码强制**，不靠提示词纪律——模型无法自我放行。
 
+## 能力索引
+
+| 能力 | 一句话 | 契约 | 详见 |
+| --- | --- | --- | --- |
+| 需求工程严格化 | requirements.md 六节机器校验 + GATE_REQ 需求确认门 | 41 | [docs/nodes.md](docs/nodes.md) |
+| 拷问式澄清 | 一轮一问 + 选项化 + 决策树深挖直到共识（grill，可回退 batch） | 46 | 同上 |
+| 精准实现四件套 | 任务↔需求追溯 / 逐任务即时验收 / 仓库结构图 / 项目宪法 | 42–45 | 同上 |
+| 节点角色化 + CRITIC | 每节点专属模型与推理档位；设计评审 agent 替代人工门 | 16/35 | 同上 |
+| 微改动轻路径 | t0Mode=in-place：当前分支直接改，GATE_MR 只本地确认 | 38 | 同上 |
+| 贴报错直达修复 | 堆栈特征自动判 bugfix，报错即复现目标 | 39 | 同上 |
+| 项目事实卡 | 已验证命令自动记录，每 step 注入项目记忆 | 37 | 同上 |
+| 节点出口 | `genpi node` CLI 直跑 / `genpi acp --node` 单节点 agent | 36 | 同上 |
+| 门禁策略化 | 每道门 always/t2only/critic/never 可配 | 32 | 下文折叠区 |
+
 ## 安装
 
 ```bash
@@ -80,18 +94,30 @@ genpi --demo-run         # 无模型演示模式
 - **防死循环加固（2026-12-27 审查）**：机器自驱循环全部有界之上，给四个残余无界点加保险——①门禁打回软上限：同一门禁 `request_changes` 超 `gateChangeBudget`（缺省 3，配置写错警告回默认）转 stopped 可续，轮次随门禁块与 footer 可见（「已打回 N/3」），approve/reject/搁置不受限；②链漂移防回卷：`currentState` 漂出当前 tier 链（tier 变化/版本升级/手工编辑）不再静默回卷 `chain[0]` 整链重跑，转 stopped 落史 `chain_miss`；③队列失败重投：队列项启动失败放回队首防饿死，连续 2 次失败即移除（防「取出→失败→放回」变新死循环）；④引导失败计数：`worktreeSetup` 连续失败 ≥3 次 resume 上屏强提醒（成功即清零，不夺走续跑出路）。
 - **无 git 目录**：feature/bugfix/ops 自动降级为 research 并说明原因（代码路径需要隔离分支；ops 需要 git 仓库）。
 
+<details>
+<summary><b>精准实现</b>（点击展开）</summary>
+
 ## 精准实现（少返工）
 
 PLAN 后任务↔需求双向追溯（漏需求不放行）；IMPLEMENT 每任务当场跑验收命令（红即当场修）；每步注入仓库结构图（改对文件）；facts.md 项目宪法（技术栈/约定/禁区一次定义）。详见 **[docs/nodes.md](docs/nodes.md)**「精准实现四件套」。
+
+</details>
+<details>
+<summary><b>需求工程严格化</b>（点击展开）</summary>
 
 ## 需求工程严格化（契约 41）
 
 需求环节最不能糊：CLARIFY 必须产出 `requirements.md`（六节机器校验），澄清结论经 **GATE_REQ 需求确认门**（你确认「这就是我要的」才进实施，`gates.req` 可关）；提问纪律强化（能自查不问、只问改变实现选择的问题）；**拷问式澄清**（契约 46，吸收 grill-me）：一轮一问 + 每问 2–4 个选项快速确认 + 决策树逐分支深挖直到共识（`clarifyMode: "batch"` 可回退批量）；CRITIC 评审基准升级为你确认过的需求规格——澄清好了，实施才不偏。详见 **[docs/nodes.md](docs/nodes.md)**「需求工程严格化」。
 
+</details>
+<details>
+<summary><b>节点化能力</b>（点击展开）</summary>
+
 ## 节点化能力（角色化 / CRITIC / 单点直跑）
 
 模型按节点角色配置（各司其职）、设计评审 agent 自动把关（`gates.design: "critic"`）、单节点独立直跑/注册调度（`genpi node` / `genpi acp --node`）——详见 **[docs/nodes.md](docs/nodes.md)**。
 
+</details>
 ## 在 Zed 中使用（ACP）
 
 `genpi acp` 是同一套引擎之上的 **ACP v1 agent（stdio NDJSON）**：Zed Agent Panel 的线程直接驱动 genpi 循环——路由、门禁、worktree、MR 与 TUI 完全同一套（台账同构，TUI 可接着「继续」）。
