@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { applyDataRoot } from "../config";
 import { createGenpiCoreExtension } from "../core/extension";
+import { parseInvariants } from "../core/guard";
 
 export interface AuditSession {
   prompt(text: string): Promise<void>;
@@ -40,6 +41,7 @@ export function buildAuditPrompt(o: { projectRoot: string; scope?: string }): st
     "- 每个缺陷：编号（D01…）｜严重度（红/黄/蓝）｜可复现路径（命令或最小用例）｜精确 文件:行号｜修复建议",
     "- 红级缺陷须用临时用例复现（写到 .genpi/audits/ 下；不改业务代码）",
     "- 结尾：修复清单（按风险排序）+ 待拍板项",
+    "- **红级缺陷的回归防线**：把每条可命令复现的红级缺陷，以 invariants.md 条目格式（- id: INV-audit-<编号> / desc: / cmd: <复现即失败的命令>）写入 .genpi/audits/latest-suggest.md——用户 genpi audit --apply 后由 guard 永久防回归",
     "- 全文写入 .genpi/audits/latest-audit.md；除 .genpi/audits/ 外不修改任何文件",
     memoryDir ? `# 需求线（结论上下文）\n${memoryDir}（读 current.md 了解已拍板决策）` : "",
   ]
@@ -104,5 +106,43 @@ export async function runAudit(o: AuditOptions): Promise<number> {
   const saved = join(genpiDir, "audits", `${new Date().toISOString().slice(0, 19).replace(/[:T-]/g, "")}-audit.md`);
   writeFileSync(saved, buf || "(无输出)");
   write(`\n📝 审计结论已存：${saved}\n`);
+  const suggest = join(genpiDir, "audits", "latest-suggest.md");
+  if (existsSync(suggest)) {
+    const n = parseInvariants(readFileSync(suggest, "utf8")).length;
+    if (n > 0) write(`🧩 检出 ${n} 条不变量建议——跑 genpi audit --apply 应用（应用后 guard 永久防回归）\n`);
+  }
   return 0;
+}
+
+// ---------- audit → invariants 闭环（§B1）：审计建议合并进正式不变量卡（按 id 去重，人工条目永远优先） ----------
+
+export interface MergeResult {
+  added: string[];
+  skipped: string[];
+}
+
+export function mergeAuditSuggestions(genpiDir: string): MergeResult {
+  const suggestPath = join(genpiDir, "audits", "latest-suggest.md");
+  const invPath = join(genpiDir, "invariants.md");
+  if (!existsSync(suggestPath)) return { added: [], skipped: [] };
+  const suggestions = parseInvariants(readFileSync(suggestPath, "utf8"));
+  if (suggestions.length === 0) return { added: [], skipped: [] };
+  const existingText = existsSync(invPath) ? readFileSync(invPath, "utf8") : "";
+  const existing = parseInvariants(existingText).map((i) => i.id);
+  const added: string[] = [];
+  const skipped: string[] = [];
+  const blocks: string[] = [];
+  for (const s of suggestions) {
+    if (existing.includes(s.id)) {
+      skipped.push(s.id);
+      continue;
+    }
+    blocks.push([`- id: ${s.id}`, `  desc: ${s.desc || "（audit 建议）"}`, `  cmd: ${s.cmd}`, ""].join("\n"));
+    added.push(s.id);
+  }
+  if (blocks.length > 0) {
+    const base = existingText.endsWith("\n") || existingText === "" ? existingText : `${existingText}\n`;
+    writeFileSync(invPath, `${base}# ---- audit 建议合并（${new Date().toISOString().slice(0, 10)}）----\n${blocks.join("\n")}`);
+  }
+  return { added, skipped };
 }

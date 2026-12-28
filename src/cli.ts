@@ -12,7 +12,7 @@ import type { RunRecord } from "../src/types";
 import { createShellExec, executeCleanup, planCleanup } from "../src/engine/worktree";
 import { encodeCwd, executeSessionCleanup, planSessionCleanup, pruneEmptySessionDirs } from "../src/engine/sessions";
 import type { PhaseHistoryEntry } from "../src/engine/ledger";
-import { computeStats, computeGuardStats, computeRoutingStats, formatGuardStats, formatStats, formatRoutingStats } from "../src/stats";
+import {computeGuardStats, computeRoutingStats, computeStats, computeUsageStats, formatGuardStats, formatRoutingStats, formatStats, formatUsageStats} from "../src/stats";
 import { initFacts } from "../src/engine/facts";
 import { initCards } from "../src/engine/cards";
 import { createGenpiCoreExtension } from "./core/extension";
@@ -29,8 +29,10 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi facts                 项目事实卡查看（.genpi/facts.md——已验证命令自动记录 + 手工区；每 step 自动注入）
   genpi init [--yes] [--force]
   genpi migrate               → 存量 conclusion.md 迁移为需求线记忆（current.md + history/，幂等）
-  genpi audit [--scope <glob>] [--prompt-only]
-                              业务闭环审计：只读走查核心业务找「不闭环」缺陷，结论落 .genpi/audits/（需模型凭证）
+  genpi audit [--scope <glob>] [--prompt-only] [--apply]
+                              业务闭环审计：只读走查核心业务找「不闭环」缺陷，结论落 .genpi/audits/（需模型凭证）；
+                              --apply 把审计建议合并进 invariants.md（按 id 去重，离线）
+  genpi tasks [--all]         轻台账列示：模型登记的交付任务（latest-status 视图；--all 展开全部记录）
                               事实卡初始化：扫描仓库生成草稿（包管理器/构建测试命令/CI 自动识别），约定/禁区留人工；
                               --yes 免审直写合并；--force 重建已填节（引擎独占节永不碰）；幂等：输入未变即跳过
   genpi --selftest            自检：数据根/配置/方法论资源/SDK/核心扩展装载
@@ -132,8 +134,35 @@ export async function main(argv: string[]): Promise<number> {
       console.error(args.error);
       return 2;
     }
+    if (args.apply) {
+      // audit → invariants 闭环（§B1）：离线合并审计建议（幂等，按 id 去重）
+      const { mergeAuditSuggestions } = await import("./commands/audit.js");
+      const r = mergeAuditSuggestions(join(projectRoot, ".genpi"));
+      if (r.added.length === 0 && r.skipped.length === 0) console.log("没有可应用的审计建议（.genpi/audits/latest-suggest.md 不存在或为空）。");
+      else {
+        if (r.added.length > 0) console.log(`✔ 已应用 ${r.added.length} 条：${r.added.join("、")}（guard 从此防回归）`);
+        for (const s of r.skipped) console.log(`⊘ 跳过 ${s}（invariants.md 已有同 id）`);
+      }
+      return 0;
+    }
     const { runAudit } = await import("./commands/audit.js");
     return runAudit({ projectRoot, scope: args.scope, promptOnly: args.promptOnly, home: homedir() });
+  }
+  if (argv[0] === "tasks") {
+    // 轻台账只读列示（§A6）：latest-status 视图；--all 展开全部记录
+    const { currentTasks, listTasks } = await import("./core/tasks.js");
+    const all = argv.slice(1).some((a) => a === "--all");
+    const rows = all ? listTasks(join(projectRoot, ".genpi")) : currentTasks(join(projectRoot, ".genpi"));
+    if (rows.length === 0) {
+      console.log("还没有登记任务（模型接到交付意图时会用 genpi_task 登记）。");
+      return 0;
+    }
+    const icon = (s: string) => (s === "open" ? "○" : s === "done" ? "✓" : "✕");
+    for (const r of rows) {
+      console.log(`${icon(r.status)} ${r.title}（${r.status}${r.commits?.length ? ` · ${r.commits.join(" ")}` : ""}）`);
+      if (r.note) console.log(`    ${r.note}`);
+    }
+    return 0;
   }
   if (argv[0] === "migrate") {
     // v0.4 §4：存量 conclusion.md → current.md/history 迁移（幂等；TUI 启动也会自动触发）
@@ -310,26 +339,29 @@ async function runsCli(activeOnly: boolean, projectRoot: string): Promise<number
 // ---------- genpi stats：台账只读聚合（契约 34；首验通过率/门禁驳回/预算烧毁——「纪律有值」的实测数字） ----------
 
 /** stats 参数校验（纯函数，测试面）：只认 --json。 */
-export function parseAuditArgs(argv: string[]): { ok: true; scope?: string; promptOnly: boolean } | { ok: false; error: string } {
+export function parseAuditArgs(argv: string[]): { ok: true; scope?: string; promptOnly: boolean; apply: boolean } | { ok: false; error: string } {
   let scope: string | undefined;
   let promptOnly = false;
+  let apply = false;
   const rest: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === "--scope") {
       const v = argv[++i];
-      if (!v) return { ok: false, error: "--scope 需要 <glob>\n  用法：genpi audit [--scope <glob>] [--prompt-only]" };
+      if (!v) return { ok: false, error: "--scope 需要 <glob>\n  用法：genpi audit [--scope <glob>] [--prompt-only] [--apply]" };
       scope = v;
     } else if (a === "--prompt-only") {
       promptOnly = true;
+    } else if (a === "--apply") {
+      apply = true;
     } else {
       rest.push(a);
     }
   }
   if (rest.length > 0) {
-    return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi audit [--scope <glob>] [--prompt-only]` };
+    return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi audit [--scope <glob>] [--prompt-only] [--apply]` };
   }
-  return { ok: true, scope, promptOnly };
+  return { ok: true, scope, promptOnly, apply };
 }
 
 export function parseStatsArgs(argv: string[]): { ok: true; json: boolean } | { ok: false; error: string } {
@@ -377,7 +409,16 @@ async function statsCli(json: boolean, projectRoot: string): Promise<number> {
     guard = computeGuardStats([]);
   }
   const routingEmpty = routing ?? computeRoutingStats([]);
-  console.log(json ? JSON.stringify({ ...report, routing, guard }, null, 2) : `${formatStats(report)}\n${formatRoutingStats(routingEmpty)}\n${formatGuardStats(guard)}`);
+  // v0.5 用量统计（§B4）：usage.jsonl 缺失按空态
+  let usage = null as ReturnType<typeof computeUsageStats> | null;
+  try {
+    const raw = await readFile(join(projectRoot, ".genpi", "usage.jsonl"), "utf8");
+    usage = computeUsageStats(raw.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Parameters<typeof computeUsageStats>[0][number]));
+  } catch {
+    usage = computeUsageStats([]);
+  }
+  const routingLabel = routing && routing.total > 0 ? `【legacy·v0.3 路由已拆除】${formatRoutingStats(routing)}` : "";
+  console.log(json ? JSON.stringify({ ...report, routing, guard, usage }, null, 2) : `${formatStats(report)}\n${formatUsageStats(usage)}${routingLabel ? `\n${routingLabel}` : ""}\n${formatGuardStats(guard)}`);
   return 0;
 }
 

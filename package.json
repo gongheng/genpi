@@ -1,6 +1,6 @@
 {
   "name": "genpi",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "type": "module",
   "license": "MIT",
   "description": "项目目录里的开发守护层：pi 直连 + 变更后强制风险验证 + 需求线记忆（v0.4）",

@@ -380,3 +380,15 @@ idle →(diff 命中)→ running(逐条 cmd, 留痕 ledger) → 全过 → idle
 
 **最终实测**：201 tests / 25 files 全绿；`genpi --selftest` 7/7；`migrate`/`audit --prompt-only`/`stats` 真实入口冒烟通过。
 发布前置（人工）：`npm run smoke:e2e --if-creds`（真模型全循环）+ dogfood 一周（方案 §3 P4）。
+
+
+---
+
+## 11. v0.5 优化记录（2026-12-29，v0.4 上线后三层清单全量实施）
+
+A 缺陷修补：guard 防自咬（.genpi/** 过滤）、记忆节级预算、晋升互斥锁、invariants 超时+错误段提取、Windows 命令归一、init 收纳 .gitignore。
+B 杠杆：audit→invariants 闭环（--apply）、风险面即时预警、隔离建议（顾问形态）、usage 统计进 stats、genpi tasks 命令。
+C 健康：stats 路由段标 legacy、无模型 CI 面维持结构回归+单元（虚拟模型集成测试列入后续——SDK streamSimple 自定义 provider 可行，未入本期）。
+
+验证：189 tests 全绿；真模型 smoke-e2e 复跑（含 guard 回合级变更修正后的触发验证）5/5；selftest 7/7。
+遗留（下版候选）：guard 完全实时化（工具拦截强制）、虚拟模型无模型集成测试、多需求线会话级绑定。

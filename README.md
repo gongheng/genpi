@@ -22,8 +22,10 @@ genpi          # 任意项目目录直接用（需 Node ≥ 22.19）
 cd ~/code/你的项目
 genpi                      # TUI：与 pi 完全一致的对话体验——问句直答、交付意图直接执行
 genpi init [--yes]         # 三卡初始化：facts.md（项目事实）+ risk.md（风险面 glob）+ invariants.md（不变量命令）
-genpi audit [--scope <glob>] [--prompt-only]
+genpi audit [--scope <glob>] [--prompt-only] [--apply]
                            # 业务闭环审计：只读走查核心业务找「不闭环」缺陷，结论落 .genpi/audits/
+                           # --apply 把审计建议的红级缺陷合并进 invariants.md——audit 找到的每个缺陷从此被 guard 永久防回归
+genpi tasks [--all]        # 轻台账：模型登记的交付任务（状态/commit）
 genpi migrate              # 存量 v0.3 conclusion.md → current.md + history/（幂等；启动也自动触发）
 genpi stats [--json]       # 观测：任务台账 + 路由历史（legacy）+ guard 钩子统计（触发率/首过率/修复轮/硬停）
 genpi runs / clean         # v0.3 台账只读历史 / worktree 清理
@@ -39,6 +41,7 @@ genpi acp                  # ACP v1 agent（stdio）——Zed 等 Agent Panel �
 | 底线层 | 代码强制 | 触风险面变更 → invariants 全绿才能收尾；3 轮未过硬停（`/genpi-guard reset` 恢复） |
 
 - **任务规模自适应**：装个 APK 零流程直接做；新功能模块自然澄清+清单+分步；大项目多轮推进由需求线记忆承接。
+- **audit→guard 飞轮**：audit 找到的每个红级缺陷（可命令复现）→ `--apply` 合并进 invariants.md → guard 从此永久防回归。
 - **防漂移**（上下文越长越要靠循环外锚点）：current.md / facts.md / tasks 清单每回合重注；git commit 检查点；audit 兜底未知缺陷。
 - **TUI 命令**：`/genpi-guard [reset]`、`/genpi-thread [new|switch <id>]`、`/genpi-audit`；其余（/model /theme /new /resume）与 pi 完全一致。
 
