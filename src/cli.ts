@@ -15,6 +15,7 @@ import { encodeCwd, executeSessionCleanup, planSessionCleanup, pruneEmptySession
 import type { PhaseHistoryEntry } from "../src/engine/ledger";
 import { computeStats, computeRoutingStats, formatStats, formatRoutingStats } from "../src/stats";
 import { initFacts } from "../src/engine/facts";
+import { initCards } from "../src/engine/cards";
 import { migrateAllThreads } from "../src/engine/threads";
 
 /** CLI 帮助（用户第一触点）：与 README「使用」节保持同步——新能力必须进这里，否则用户只能靠读源码发现 */
@@ -196,6 +197,9 @@ export async function main(argv: string[]): Promise<number> {
     }
     const r = initFacts(projectRoot, { yes: args.yes, force: args.force });
     console.log(r.report.join("\n"));
+    // v0.4 §2.8：三卡之二——risk.md（风险面）+ invariants.md（不变量），与事实卡同一条 init 流程
+    const cards = initCards(projectRoot, { yes: args.yes, force: args.force });
+    console.log(cards.report.join("\n"));
     return r.exitCode;
   }
   if (argv[0] === "facts") {

@@ -11,6 +11,7 @@ import { Type } from "typebox";
 import type { ExtensionAPI, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import type { EngineEvent, GateDecision, PathId, StepRunner } from "../types";
 import { applyDataRoot } from "../config";
+import { createGenpiCoreExtension } from "../core/extension";
 import { markTuiStarted } from "../safety";
 import { bootstrap } from "../engine/bootstrap";
 import { isResumable } from "../engine/ledger";
@@ -1193,7 +1194,7 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
     const services = await pi.createAgentSessionServices({
       cwd,
       agentDir,
-      resourceLoaderOptions: { extensionFactories: [genpiExtension] },
+      resourceLoaderOptions: { extensionFactories: [genpiExtension, createGenpiCoreExtension({ projectRoot: opts.projectRoot })] },
     });
     return {
       ...(await pi.createAgentSessionFromServices({ services, sessionManager, sessionStartEvent })),
