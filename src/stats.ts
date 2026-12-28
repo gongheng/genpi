@@ -237,3 +237,45 @@ export function formatRoutingStats(r: RoutingStats): string {
   }
   return lines.join("\n");
 }
+
+// ---------- v0.4 guard 钩子统计（新口径：触发率/首过率/修复轮/硬停——替代 run 台账的门禁指标） ----------
+
+export interface GuardStats {
+  /** 触发评估的次数（命中风险面的轮次） */
+  triggered: number;
+  /** 一次通过（首过）次数 */
+  pass: number;
+  /** 未过（进入修复轮）次数 */
+  failed: number;
+  /** 硬停次数 */
+  halted: number;
+  /** 首过率：pass / triggered */
+  firstPassRate: number | null;
+}
+
+export function computeGuardStats(lines: { hit?: unknown; results?: { exitCode: number }[] | undefined; halted?: boolean }[]): GuardStats {
+  let triggered = 0;
+  let pass = 0;
+  let failed = 0;
+  let halted = 0;
+  for (const rec of lines) {
+    if (rec.halted === true) {
+      halted += 1;
+      continue;
+    }
+    if (!Array.isArray(rec.results) || rec.results.length === 0 || rec.hit === undefined) continue;
+    triggered += 1;
+    const failedCount = rec.results.filter((r) => r.exitCode !== 0).length;
+    if (failedCount === 0) pass += 1;
+    else failed += 1;
+  }
+  return { triggered, pass, failed, halted, firstPassRate: triggered > 0 ? pass / triggered : null };
+}
+
+export function formatGuardStats(g: GuardStats): string {
+  const rate = g.firstPassRate === null ? "—" : `${Math.round(g.firstPassRate * 100)}%`;
+  return [
+    "变更钩子（guard）统计：",
+    `  触发 ${g.triggered} 次 · 首过率 ${rate} · 进入修复 ${g.failed} 次 · 硬停 ${g.halted} 次`,
+  ].join("\n");
+}

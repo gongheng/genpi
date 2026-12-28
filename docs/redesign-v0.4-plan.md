@@ -361,3 +361,22 @@ idle →(diff 命中)→ running(逐条 cmd, 留痕 ledger) → 全过 → idle
 3. worktree `auto` 模式阈值（diff 行数 / 文件数）；
 4. halted 恢复的交互形态（/genpi-guard reset vs 对话内确认）；
 5. 同仓多 genpi 会话并发写 current.md 的冲突策略（是否沿用单活跃锁）。
+
+---
+
+## 10. 实施记录（2026-12-28，redesign-v0.4 分支）
+
+| 阶段 | 状态 | 提交 | 要点 |
+| --- | --- | --- | --- |
+| P0 回归基线 | ✅ | （并入各阶段） | 基线实测 446 tests/33 files/11.9s；`test/sdk-canary-guard.test.ts` 探针（context/agent_before_settle/turn_end/registerCommand 六挂点钉进 d.ts 契约） |
+| P1 记忆层 | ✅ | 75d1c30f | threads.ts 记忆层（pending 晋升+归档+预算钳制+conclusion.md 迁移+`genpi migrate`/启动自动）；loop-engine 注入切换 current.md |
+| P2 变更钩子 | ✅ | 68a6793d | `src/core/guard.ts`（glob/卡片解析/pass-repair-halt 状态机/弱模式/guard-log）；`src/engine/cards.ts` 三卡 init；core 扩展接线（agent_end 评估+sendMessage 回注+长任务护栏+/genpi-guard）；flow-shape 5~9 单测 |
+| P3 拆除 | ✅ | e2b1107c + bdc67873 | 删 router/loop-engine/paths/queue/bootstrap/node/run-picker（净 -1.1 万行）；step-runner 协议拆除；TUI 装配层重写（输入零拦截）；ACP 缩为 pi 直连透传（mapper 复用）；flow-shape 结构回归 4 例 |
+| P4 audit+发布 | ✅ | 本次 | `src/commands/audit.ts`（buildAuditPrompt+runAudit 可注入）；`genpi audit`/`/genpi-audit`；stats guard 段；README/CHANGELOG 重写；version 0.4.0 |
+
+**与方案的两处偏差（记录在案）**：
+1. flow-shape 用例 1/2/4/10 采用「结构回归」形态（模块不存在/app.ts 体积预算/无 yaml 协议字面量/前缀参数报错），而非运行时模拟——运行时行为已由 pi 原生循环承载，模拟它等于重建路由。
+2. guard 修复回注用 `agent_end` + `sendMessage{triggerTurn}`（方案主写 `agent_before_settle` 边界条目）——SDK 两处皆可，agent_end 实现更直白且测试可注入。
+
+**最终实测**：201 tests / 25 files 全绿；`genpi --selftest` 7/7；`migrate`/`audit --prompt-only`/`stats` 真实入口冒烟通过。
+发布前置（人工）：`npm run smoke:e2e --if-creds`（真模型全循环）+ dogfood 一周（方案 §3 P4）。

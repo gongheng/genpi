@@ -54,7 +54,7 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
           const th = currentThread(opts.projectRoot);
           ctx.ui.setWidget("genpi-welcome", [
             `genpi ${"v0.4"} · pi 直连（无路由 · 无门禁）· 需求线：${th ? `${th.title}（${th.id}）` : "对话即建"}`,
-            "纪律：改风险面文件后自动跑不变量（/genpi-guard 看状态 · reset 恢复）· /genpi-thread 管需求线 · 其余与 pi 完全一致",
+            "纪律：改风险面文件后自动跑不变量（/genpi-guard 看状态 · reset 恢复）· /genpi-thread 管需求线 · /genpi-audit 体检业务闭环 · 其余与 pi 完全一致",
           ]);
         } catch {
           /* 欢迎区失败不阻塞 */
@@ -174,6 +174,16 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
           const status: TaskStatus = p.action === "start" ? "open" : p.action === "abort" ? "aborted" : "done";
           appendTask(genpiDir, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ts: new Date().toISOString(), title: p.title, status, note: p.note, commits: p.commits });
           return { content: [{ type: "text", text: `已登记：${p.action} 「${p.title}」` }], details: undefined };
+        },
+      });
+
+      // ---- 业务闭环审计（§2.7）：/genpi-audit 注入审计提示，走原生循环执行（只读走查 + 结论落盘由提示契约约束） ----
+      pi.registerCommand("genpi-audit", {
+        description: "业务闭环审计：注入审计提示并立即执行（只读走查，结论落 .genpi/audits/）",
+        handler: async (_args, ctx) => {
+          const { buildAuditPrompt } = await import("../commands/audit");
+          pi.sendUserMessage(buildAuditPrompt({ projectRoot: opts.projectRoot }));
+          ctx.ui.notify("已发起业务闭环审计（只读走查）", "info");
         },
       });
 
