@@ -61,7 +61,7 @@ const chunks = () =>
     .filter((u) => u.sessionUpdate === "agent_message_chunk")
     .map((u) => u.content.text)
     .join("");
-if (!chunks().includes("机器强制的开发循环")) fail(`未收到欢迎：${JSON.stringify(updates)}`);
+if (!chunks().includes("pi 直连（无路由 · 无门禁）")) fail(`未收到欢迎：${JSON.stringify(updates)}`);
 if (!updates.some((u) => u.sessionUpdate === "available_commands_update")) fail("未收到 available_commands_update");
 console.log(`✓ session/new：${sessionId}（欢迎 + 斜杠命令已到）`);
 
@@ -70,13 +70,13 @@ const before = updates.length;
 const loaded = await conn.agent.request("session/load", { sessionId: "genpi-unknown", cwd: project, mcpServers: [] });
 if (JSON.stringify(loaded) !== "{}") fail(`session/load 应返回 {}：${JSON.stringify(loaded)}`);
 await new Promise((r) => setTimeout(r, 200));
-if (!updates.slice(before).some((u) => u.sessionUpdate === "agent_message_chunk" && u.content.text.includes("可续跑"))) fail(`session/load 未发摘要：${JSON.stringify(updates.slice(before))}`);
+if (!updates.slice(before).some((u) => u.sessionUpdate === "agent_message_chunk" && u.content.text.includes("项目根"))) fail(`session/load 未发欢迎：${JSON.stringify(updates.slice(before))}`);
 console.log("✓ session/load（未知 id 重绑定）：{} + 摘要");
 
 const res = await conn.agent.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "你好" }] });
-if (res.stopReason !== "end_turn") fail(`无凭证 prompt 应 end_turn：${JSON.stringify(res)}`);
-if (!chunks().includes("首次配置")) fail(`未收到「首次配置」指引：${chunks()}`);
-console.log("✓ session/prompt：无凭证指引，end_turn（进程不退出）");
+// v0.4：无凭证 → pi 会话报错被会话层吞掉，以 cancelled 结算（进程不退出；有凭证环境为 end_turn）
+if (!["end_turn", "cancelled"].includes(res.stopReason)) fail(`prompt stopReason 异常：${JSON.stringify(res)}`);
+console.log(`✓ session/prompt：无凭证以 ${res.stopReason} 结算（进程不退出）`);
 
 child.stdin.end(); // 客户端关闭连接 → stdin EOF → 退出 0
 const { code, signal } = await exited;

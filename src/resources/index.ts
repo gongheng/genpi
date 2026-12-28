@@ -2,7 +2,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
-import type { ResourceProvider } from "../engine/loop-engine";
+// v0.4：ResourceProvider 接口本地化（原引用 loop-engine，已拆除）
+export interface ResourceProvider {
+  byState(state: StateId): string[];
+  preamble(): string;
+}
 import type { StateId } from "../types";
 
 // 状态 → 资源文件（IMPLEMENT/FIX 额外带 git 纪律）

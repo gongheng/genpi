@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import type { PhaseHistoryEntry } from "../src/engine/ledger";
 import type { RunRecord } from "../src/types";
-import { computeRoutingStats, computeStats, formatRoutingStats, formatStats, parseUsage } from "../src/stats";
+import { computeGuardStats, computeRoutingStats, computeStats, formatGuardStats, formatRoutingStats, formatStats, parseUsage } from "../src/stats";
 import { parseStatsArgs } from "../src/cli";
 
 const h = (ts: string, event: string, from = "INIT", extra: Partial<PhaseHistoryEntry> = {}): PhaseHistoryEntry => ({
@@ -225,5 +225,23 @@ describe("路由校准统计（v0.4：routing.jsonl 只读聚合）", () => {
     expect(out).toContain("分歧");
     expect(out).toContain("bugfix→chat ×1");
     expect(out).toContain("1100ms");
+  });
+});
+
+describe("guard 钩子统计（v0.4 新口径）", () => {
+  it("触发/首过/修复/硬停计数与首过率", () => {
+    const lines = [
+      { hit: ["a.ts"], results: [{ exitCode: 0 }] },
+      { hit: ["a.ts"], results: [{ exitCode: 1 }] },
+      { hit: ["a.ts"], results: [{ exitCode: 1 }] },
+      { halted: true },
+      { results: [{ exitCode: 0 }] }, // 无 hit：未触发，忽略
+    ];
+    const g = computeGuardStats(lines as never);
+    expect(g).toEqual({ triggered: 3, pass: 1, failed: 2, halted: 1, firstPassRate: 1 / 3 });
+    expect(formatGuardStats(g)).toContain("首过率 33%");
+  });
+  it("空日志 → 空态", () => {
+    expect(computeGuardStats([])).toEqual({ triggered: 0, pass: 0, failed: 0, halted: 0, firstPassRate: null });
   });
 });

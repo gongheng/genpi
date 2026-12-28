@@ -1,9 +1,9 @@
 {
   "name": "genpi",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "type": "module",
   "license": "MIT",
-  "description": "机器强制的开发循环 TUI，基于 pi",
+  "description": "项目目录里的开发守护层：pi 直连 + 变更后强制风险验证 + 需求线记忆（v0.4）",
   "bin": {
     "genpi": "./bin/genpi.mjs"
   },
@@ -30,7 +30,7 @@
     "docs"
   ],
   "scripts": {
-    "build": "tsup src/cli.ts src/safety.ts src/config.ts src/agent/step-runner.ts src/engine/bootstrap.ts src/resources/index.ts --format esm --dts --clean --outDir dist && node scripts/copy-resources.mjs",
+    "build": "tsup src/cli.ts src/safety.ts src/config.ts src/agent/step-runner.ts src/core/extension.ts src/core/guard.ts src/core/tasks.ts src/engine/cards.ts src/engine/threads.ts src/commands/audit.ts src/resources/index.ts --format esm --dts --clean --outDir dist && node scripts/copy-resources.mjs",
     "test": "vitest run",
     "smoke:e2e": "npm run build && node scripts/smoke-e2e.mjs",
     "smoke:acp": "npm run build && node scripts/smoke-acp.mjs",
@@ -38,7 +38,7 @@
     "check:resources": "node scripts/check-resources.mjs",
     "bump-pi": "node scripts/bump-pi.mjs",
     "prepare": "npm run build",
-    "prepublishOnly": "npm run check:resources && npm test && npm run build && node scripts/smoke-e2e.mjs --if-creds && npm run smoke:acp && GENPI_LIVE=1 vitest run test/router.live.test.ts"
+    "prepublishOnly": "npm run check:resources && npm test && npm run build && node scripts/smoke-acp.mjs"
   },
   "dependencies": {
     "@agentclientprotocol/sdk": "^2.12.1",

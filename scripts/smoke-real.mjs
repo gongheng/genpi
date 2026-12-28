@@ -1,45 +1,42 @@
 #!/usr/bin/env node
-// 真模型冒烟：验证 StepRunner→createAgentSession 真链路 + 扩展随会话生效（P3 验证欠账）
-// 用法：node scripts/smoke-real.mjs   （需要 ~/.genpi/auth.json 凭证）
-import { mkdtempSync } from "node:fs";
+// 真模型冒烟（v0.4）：无头 pi 会话 + genpi 核心扩展真链路——prompt → 流式回显 → 记忆晋升。
+// 用法：node scripts/smoke-real.mjs（需要 ~/.genpi/auth.json 凭证）
+import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createPiStepRunner } from "../dist/agent/step-runner.js";
-import { createResourceProvider } from "../dist/resources/index.js";
 import { applyDataRoot } from "../dist/config.js";
+import { createGenpiCoreExtension } from "../dist/core/extension.js";
 
-const agentDir = applyDataRoot(process.env.HOME ?? ".");
+const home = process.env.HOME ?? ".";
+const agentDir = applyDataRoot(home);
+if (!existsSync(join(agentDir, "auth.json"))) {
+  console.error("SMOKE-REAL ⊘ 无凭证（~/.genpi/auth.json）——跳过（--if-reds 场景自行判断）");
+  process.exit(0);
+}
 const cwd = mkdtempSync(join(tmpdir(), "genpi-smoke-"));
-
-let extensionFired = 0;
-const runner = createPiStepRunner({
-  extensions: [
-    (pi) => {
-      pi.on("agent_start", () => {
-        extensionFired++;
-      });
-    },
-  ],
+const pi = await import("@earendil-works/pi-coding-agent");
+const services = await pi.createAgentSessionServices({
+  cwd,
+  agentDir,
+  resourceLoaderOptions: { extensionFactories: [createGenpiCoreExtension({ projectRoot: cwd })] },
 });
-
-const spec = {
-  state: "DESIGN",
-  instruction:
-    "# 状态任务：链路冒烟测试\n# 需求：验证 genpi→pi 真模型链路\n# 运行目录: " + cwd + "\n\n本步为冒烟：不要读写任何文件、不要调用工具，直接用一句话确认链路可用，然后按输出要求给出结果块（ok: true, artifacts: [], evidence: []）。",
-  methodology: createResourceProvider().byState("DESIGN"),
-  preamble: createResourceProvider().preamble(),
-  workingDir: cwd,
-};
-
-console.log("smoke: 数据根", agentDir, "· 工作目录", cwd);
-const t0 = Date.now();
-const result = await runner.run(spec, (e) => {
-  if (e.type === "text") process.stdout.write(e.delta);
+const { session } = await pi.createAgentSessionFromServices({ services, sessionManager: pi.SessionManager.inMemory() });
+let out = "";
+const un = session.subscribe((ev) => {
+  const e = ev ?? {};
+  if (e.type === "message_update" && e.assistantMessageEvent?.type === "text_delta") {
+    out += e.assistantMessageEvent.delta;
+    process.stdout.write(e.assistantMessageEvent.delta);
+  }
 });
-console.log("\n---");
-console.log("elapsed_ms:", Date.now() - t0);
-console.log("extension_fired:", extensionFired);
-console.log("parsed_ok:", result.ok, "· summary:", result.summary);
-const pass = result.ok && extensionFired > 0;
-console.log(pass ? "SMOKE ✓ 真链路+扩展透传通过" : "SMOKE ✗");
-process.exit(pass ? 0 : 1);
+console.log(`cwd: ${cwd}\n─`.repeat(1));
+await session.prompt("用一句话回答：1+1 等于几？不要调用任何工具。");
+un();
+session.dispose();
+const ok = /2/.test(out);
+console.log(`\nSMOKE-REAL ${ok ? "✓ 模型直连与会话事件正常" : "✗ 未收到有效回显"}`);
+const th = join(cwd, ".genpi", "threads");
+const created = existsSync(th) ? readdirSync(th).length : 0;
+console.log(`  需求线惰性创建：${created > 0 ? `✓（${created} 条）` : "—（纯问答可不建线）"}`);
+rmSync(cwd, { recursive: true, force: true });
+process.exit(ok ? 0 : 1);

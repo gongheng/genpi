@@ -1,19 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { createResourceProvider } from "../src/resources";
-import { PATHS } from "../src/engine/paths";
 import type { StateId } from "../src/types";
 
 describe("resources", () => {
-  it("① 每个工作态的方法论非空（映射完备）", () => {
-    const rp = createResourceProvider();
-    for (const def of Object.values(PATHS)) {
-      const working = def.states.filter((s) => !["INIT", "ARCHIVE", "DONE"].includes(s) && !s.startsWith("GATE_"));
-      for (const s of working as StateId[]) {
-        expect(rp.byState(s).length, `状态 ${s} 方法论为空`).toBeGreaterThan(0);
-      }
-    }
-  });
-
   it("② preamble 非空且含三约束层", () => {
     const p = createResourceProvider().preamble();
     expect(p).toContain("安全操作");

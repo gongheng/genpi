@@ -1,20 +1,22 @@
-// genpi 入口：数据根独立 → 配置 → pi 扩展继承清理 → 凭证检查 → TUI；install/uninstall/list/update 顶层命令（对齐 pi 习惯）/--resume/--demo-run/--selftest/runs/clean
+// genpi 入口（v0.4）：数据根独立 → 配置 → TUI（pi 直连，无路由无门禁）；install/uninstall/list/update/migrate/init/facts/stats/runs/clean/acp/--selftest
 import { spawnSync } from "node:child_process";
-import type { StandaloneState } from "./engine/node";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyDataRoot, hasCredentials, resolveConfig, resolveProjectRoot } from "../src/config";
-import { VERSION, runDemoMode, runTui } from "../src/tui/app";
+import { VERSION, runTui } from "../src/tui/app";
 import { createExtManager, describeMigration, migrateInheritedPiConfig, resolveUninstallSource, sourceName } from "../src/ext-manager";
 import { createFsLedger, isResumable } from "../src/engine/ledger";
 import type { RunRecord } from "../src/types";
 import { createShellExec, executeCleanup, planCleanup } from "../src/engine/worktree";
 import { encodeCwd, executeSessionCleanup, planSessionCleanup, pruneEmptySessionDirs } from "../src/engine/sessions";
 import type { PhaseHistoryEntry } from "../src/engine/ledger";
-import { computeStats, computeRoutingStats, formatStats, formatRoutingStats } from "../src/stats";
+import { computeStats, computeGuardStats, computeRoutingStats, formatGuardStats, formatStats, formatRoutingStats } from "../src/stats";
 import { initFacts } from "../src/engine/facts";
+import { initCards } from "../src/engine/cards";
+import { createGenpiCoreExtension } from "./core/extension";
+import { migrateAllThreads } from "../src/engine/threads";
 
 /** CLI 帮助（用户第一触点）：与 README「使用」节保持同步——新能力必须进这里，否则用户只能靠读源码发现 */
 const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌 pi）
@@ -26,17 +28,13 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi stats [--json]        台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量/路由校准（分歧·判源·延迟）——纪律价值的实测数字
   genpi facts                 项目事实卡查看（.genpi/facts.md——已验证命令自动记录 + 手工区；每 step 自动注入）
   genpi init [--yes] [--force]
+  genpi migrate               → 存量 conclusion.md 迁移为需求线记忆（current.md + history/，幂等）
+  genpi audit [--scope <glob>] [--prompt-only]
+                              业务闭环审计：只读走查核心业务找「不闭环」缺陷，结论落 .genpi/audits/（需模型凭证）
                               事实卡初始化：扫描仓库生成草稿（包管理器/构建测试命令/CI 自动识别），约定/禁区留人工；
                               --yes 免审直写合并；--force 重建已填节（引擎独占节永不碰）；幂等：输入未变即跳过
-  genpi --demo-run            无模型演示模式（无需凭证）
-  genpi --selftest            自检：数据根/配置/方法论资源/SDK
-  genpi node <STATE> [需求] [--in <路径>] [--out <目录>] [--strict] [--cd <目录>]
-                              单节点直跑：CLARIFY/DESIGN/PLAN/REVIEW/RESEARCH/CRITIC/DESIGN_SYSTEM/PROTOTYPE 当独立 agent 用——
-                              不建 run、无门禁、无台账；PLAN/CRITIC 须 --in 指向 design.md、PROTOTYPE 须 --in 指向 design-system.md；
-                              --strict 开节校验（exit：0 成功 / 1 步骤失败 / 2 用法错误 / 3 产物缺陷）
-  genpi acp [--node <STATE>]   ACP v1 agent（stdio NDJSON）——供 Zed 等 ACP 客户端的 Agent Panel 接入；
-                              --node 指定后为单节点 agent（每个输入跑一次该节点，不建 run/无门禁），
-                              可在 Zed agent_servers 里按节点注册多个（如 genpi-review: args ["acp","--node","REVIEW"]）
+  genpi --selftest            自检：数据根/配置/方法论资源/SDK/核心扩展装载
+  genpi acp                    ACP v1 agent（stdio NDJSON）——供 Zed 等 ACP 客户端的 Agent Panel 接入（pi 直连透传）
   genpi --version | --help
 
 清理（干跑列示，--force 执行；台账 .genpi/runs 永久保留）：
@@ -48,26 +46,11 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
 扩展（与 pi 一致，仅对 genpi 生效，装于 ~/.genpi）：
   genpi install <source> | uninstall <名称>（别名 remove）| list | update [名称]
 
-TUI 内（单输入框，相位决定语义）：
-  直接描述需求                → 自动路由 feature/bugfix/research/prd/ops/prototype（模型判断，启发式兜底）
-  0 <问题>                    → 直答：不建 run、不落文档、会话只读（read/grep/find/ls）
-  1|2|3|4|5|6 <需求>          → 强制路径（零路由延迟）：1 feature · 2 bugfix · 3 research · 4 prd · 5 ops · 6 prototype
-                                ops = 运维直通：合并 PR/分支、清理分支/worktree 在主仓直接执行，不建 worktree/分支/PR
-                                prototype = 原型先行：设计系统 + 静态原型页（HTML，浏览器可开），人审后作为后续实施的视觉契约
-                                （视觉自检：装 @playwright/cli 后自动截图 375/1440 自查；死链/入口页引擎机器校验，无需浏览器）
-  直答后的问句形追问          → 粘性续答，不重路由
-  运行中直接打字              → steering 插话（路由中输入入队不丢字）
-  运行/门禁期 1-6 <需求>      → 入队（当前 run 结束后自动接续，不再自动搁置旧 run）
-  /genpi-queue                → 查看队列 · /genpi-queue drop <序号> 移除
-  ⏸ 门禁：a 批准 · c <意见> 打回 · r 终止 · s 搁置稍后 · p 预览
-                                GATE_MR 批准 = 推送 → 建 PR → 自动合并（rebase）→ 清理 worktree 与本地/远端分支
-  ESC 中断当前步骤（run 搁置可续）· Ctrl-C ×2 退出（台账实时落盘）
-  /genpi log [n]              → 转移史（路由决策/预算/验证诊断）
-  /genpi-stop                 → 运行中：搁置可续；欢迎期对搁置 run：真丢弃
-  /genpi-runs（空闲期）       → genpi run 历史选择器（当前项目台账；可续跑在前——续跑/详情/转移史/产物位置）
-  /genpi-new-thread            → 开始新的需求线（下一次工作创建独立共享工作区；旧需求线与产物保留）
-  /model /theme /new /resume  → pi 原生命令透传（/resume 只列 pi 对话会话，不含 genpi run 台账）
-
+TUI 内（pi 直连，无路由无门禁）：
+  直接对话                    → 问句直答、交付意图直接执行（模型自行判断；歧义时它会问你）
+  /genpi-guard [reset]        → 变更钩子状态/恢复（改风险面文件后自动跑不变量，连续 3 轮未过硬停）
+  /genpi-thread [new|switch]  → 需求线管理（记忆跨回合注入 current.md）
+  /model /theme /new /resume  → pi 原生命令透传
 配置：<项目>/.genpi/config.json
   mrTarget · branchPrefix · worktreeDir · budget · worktreeSetup（如 "npm ci"）
   models.{clarifier,designer,planner,implementer,reviewer,verifier,router}（"prov/model-id"，按节点角色配模型）
@@ -86,24 +69,14 @@ TUI 内（单输入框，相位决定语义）：
 产物：<项目>/.genpi/{config.json, runs/<runId>/, routing.jsonl, conversation.md}
 文档：README.md · docs/onboarding.md`;
 
-/** TUI 路径参数校验（纯函数，测试面 test/cli-args.test.ts）：只接受 `--resume <runId>`。
- *  此前任何参数都被静默忽略直接进 TUI——`genpi --instal x`、`genpi --resume`（缺 id）、`genpi bogus` 都看似正常启动。 */
-export function parseTuiArgs(argv: string[]): { ok: true; resumeRunId?: string } | { ok: false; error: string } {
+/** TUI 路径参数校验（纯函数，测试面 test/cli-args.test.ts）：v0.4 不接受任何 TUI 参数（--resume/--demo-run 已随 run 模型拆除；
+ *  会话续跑用 pi 原生 /resume）。未知参数一律报错，不静默忽略。 */
+export function parseTuiArgs(argv: string[]): { ok: true } | { ok: false; error: string } {
   const rest = [...argv];
-  const i = rest.indexOf("--resume");
-  let resumeRunId: string | undefined;
-  if (i >= 0) {
-    const v = rest[i + 1];
-    if (v === undefined || v.startsWith("--")) {
-      return { ok: false, error: "--resume 需要 <runId>（runId 见 .genpi/runs/ 目录名或 genpi clean 列表）" };
-    }
-    resumeRunId = v;
-    rest.splice(i, 2);
-  }
   if (rest.length > 0) {
-    return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi [--resume <runId>]；全部能力见 genpi --help` };
+    return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi（会话续跑用 pi 原生 /resume）；全部能力见 genpi --help` };
   }
-  return { ok: true, resumeRunId };
+  return { ok: true };
 }
 
 export async function main(argv: string[]): Promise<number> {
@@ -117,38 +90,19 @@ export async function main(argv: string[]): Promise<number> {
     console.log(HELP_TEXT);
     return 0;
   }
-  // P3 节点出口：genpi node <STATE> [需求] —— 单节点直跑（不建 run/无门禁/无台账）
-  if (argv[0] === "node") {
-    const { runNodeCli } = await import("./engine/node");
-    return runNodeCli(argv.slice(1));
-  }
-  if (argv.includes("--demo-run")) {
-    return runDemoMode();
-  }
   if (argv.includes("--selftest")) {
     return selftest();
   }
   // ACP 子命令（契约 29）：stdio NDJSON 承载 ACP v1，由 Zed agent_servers 等客户端拉起；SDK 仅在此分支动态加载
   if (argv[0] === "acp") {
-    let nodeArg: string | undefined;
-    const rest: string[] = [];
-    for (let i = 1; i < argv.length; i++) {
-      if (argv[i] === "--node") nodeArg = argv[++i];
-      else rest.push(argv[i]);
-    }
+    // ACP 子命令（v0.4 · D6 透传）：stdio NDJSON 承载 ACP v1，由 Zed agent_servers 等客户端拉起
+    const rest = argv.slice(1);
     if (rest.length > 0) {
-      console.error(`未知参数：${rest.join(" ")}\n  用法：genpi acp [--node <STATE>]（由 ACP 客户端如 Zed 经 stdio 拉起）`);
+      console.error(`未知参数：${rest.join(" ")}\n  用法：genpi acp（由 ACP 客户端如 Zed 经 stdio 拉起）`);
       return 2;
     }
-    if (nodeArg !== undefined) {
-      const { STANDALONE_STATES } = await import("./engine/node.js");
-      if (!(STANDALONE_STATES as readonly string[]).includes(nodeArg)) {
-        console.error(`--node 须为 ${STANDALONE_STATES.join("/")} 之一（得到「${nodeArg}」）`);
-        return 2;
-      }
-    }
     const { runAcpMode } = await import("./acp/acp.js");
-    return runAcpMode({ home: homedir(), ...(nodeArg ? { node: nodeArg as StandaloneState } : {}) });
+    return runAcpMode({ home: homedir() });
   }
   // 项目根按 git toplevel 解析：子目录启动不再误判「无 git」、产物不落子目录（2026-12-06 审查）
   const cwd = process.cwd();
@@ -172,6 +126,28 @@ export async function main(argv: string[]): Promise<number> {
     }
     return runsCli(args.activeOnly, projectRoot);
   }
+  if (argv[0] === "audit") {
+    const args = parseAuditArgs(argv.slice(1));
+    if (!args.ok) {
+      console.error(args.error);
+      return 2;
+    }
+    const { runAudit } = await import("./commands/audit.js");
+    return runAudit({ projectRoot, scope: args.scope, promptOnly: args.promptOnly, home: homedir() });
+  }
+  if (argv[0] === "migrate") {
+    // v0.4 §4：存量 conclusion.md → current.md/history 迁移（幂等；TUI 启动也会自动触发）
+    const results = migrateAllThreads(projectRoot);
+    const created = results.filter((r) => r.created);
+    if (created.length === 0) {
+      console.log("没有需要迁移的需求线（全部已是 current.md 结构）。");
+    } else {
+      for (const r of created) {
+        console.log(`✔ ${r.threadId}：current.md 已生成${r.archivedTo ? `，原文归档 ${r.archivedTo}` : ""}`);
+      }
+    }
+    return 0;
+  }
   if (argv[0] === "init") {
     // 上下文初始化（契约 37 扩展）：扫描仓库生成事实卡草稿，人审后应用——约定/禁区是人的业务判断，引擎只填确定性的节
     const args = parseInitArgs(argv.slice(1));
@@ -181,6 +157,9 @@ export async function main(argv: string[]): Promise<number> {
     }
     const r = initFacts(projectRoot, { yes: args.yes, force: args.force });
     console.log(r.report.join("\n"));
+    // v0.4 §2.8：三卡之二——risk.md（风险面）+ invariants.md（不变量），与事实卡同一条 init 流程
+    const cards = initCards(projectRoot, { yes: args.yes, force: args.force });
+    console.log(cards.report.join("\n"));
     return r.exitCode;
   }
   if (argv[0] === "facts") {
@@ -224,7 +203,8 @@ export async function main(argv: string[]): Promise<number> {
   const migrated = migrateInheritedPiConfig(agentDir);
   if (migrated) console.log(describeMigration(migrated));
   const hasGit = existsSync(join(projectRoot, ".git"));
-  return runTui({ projectRoot, cwd: fromSubdir ? cwd : undefined, home: homedir(), hasGit, resumeRunId: tuiArgs.resumeRunId });
+  void hasGit; // v0.4：无 git 也可全功能（guard 弱模式兜底）
+  return runTui({ projectRoot, cwd: fromSubdir ? cwd : undefined, home: homedir() });
 }
 
 // ---------- genpi install/uninstall/list/update：安装/卸载/列表/更新（复用 pi PackageManager，装于 ~/.genpi） ----------
@@ -330,6 +310,28 @@ async function runsCli(activeOnly: boolean, projectRoot: string): Promise<number
 // ---------- genpi stats：台账只读聚合（契约 34；首验通过率/门禁驳回/预算烧毁——「纪律有值」的实测数字） ----------
 
 /** stats 参数校验（纯函数，测试面）：只认 --json。 */
+export function parseAuditArgs(argv: string[]): { ok: true; scope?: string; promptOnly: boolean } | { ok: false; error: string } {
+  let scope: string | undefined;
+  let promptOnly = false;
+  const rest: string[] = [];
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (a === "--scope") {
+      const v = argv[++i];
+      if (!v) return { ok: false, error: "--scope 需要 <glob>\n  用法：genpi audit [--scope <glob>] [--prompt-only]" };
+      scope = v;
+    } else if (a === "--prompt-only") {
+      promptOnly = true;
+    } else {
+      rest.push(a);
+    }
+  }
+  if (rest.length > 0) {
+    return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi audit [--scope <glob>] [--prompt-only]` };
+  }
+  return { ok: true, scope, promptOnly };
+}
+
 export function parseStatsArgs(argv: string[]): { ok: true; json: boolean } | { ok: false; error: string } {
   const rest = argv.filter((a) => a !== "--json");
   if (rest.length > 0) return { ok: false, error: `未知参数：${rest.join(" ")}\n  用法：genpi stats [--json]` };
@@ -366,7 +368,16 @@ async function statsCli(json: boolean, projectRoot: string): Promise<number> {
   } catch {
     /* 无 routing.jsonl / 读盘失败：路由报表缺省输出空态 */
   }
-  console.log(json ? JSON.stringify({ ...report, routing }, null, 2) : `${formatStats(report)}\n${routing ? formatRoutingStats(routing) : formatRoutingStats({ total: 0, byPath: {}, bySource: {}, conflicts: 0, conflictDetail: [], avgModelMs: null })}`);
+  // v0.4 guard 钩子统计（新口径）：guard-log.jsonl 缺失/损坏按空态
+  let guard = null as ReturnType<typeof computeGuardStats> | null;
+  try {
+    const raw = await readFile(join(projectRoot, ".genpi", "guard-log.jsonl"), "utf8");
+    guard = computeGuardStats(raw.split("\n").filter(Boolean).map((l) => JSON.parse(l) as Parameters<typeof computeGuardStats>[0][number]));
+  } catch {
+    guard = computeGuardStats([]);
+  }
+  const routingEmpty = routing ?? computeRoutingStats([]);
+  console.log(json ? JSON.stringify({ ...report, routing, guard }, null, 2) : `${formatStats(report)}\n${formatRoutingStats(routingEmpty)}\n${formatGuardStats(guard)}`);
   return 0;
 }
 
@@ -488,19 +499,18 @@ async function selftest(): Promise<number> {
   // 却在 TUI 里才发现只读护栏失效。补两项真会话探测（零模型、零凭证，与金丝雀同思路）：
   try {
     const pi = await import("@earendil-works/pi-coding-agent");
-    const { chatToolPolicy, CHAT_READONLY_TOOLS } = await import("./router");
+    const { buildResourceLoader } = await import("./agent/step-runner");
     const probe = mkdtempSync(join(tmpdir(), "genpi-selftest-"));
-    const services = await pi.createAgentSessionServices({ cwd: probe, agentDir: join(probe, ".genpi") });
-    const { session } = await pi.createAgentSessionFromServices({ services, sessionManager: pi.SessionManager.inMemory() });
-    // ① 只读工具白名单真的清掉写工具（v3⑥ 护栏前提；setActiveToolsByName 若改语义则红）
-    session.setActiveToolsByName([...CHAT_READONLY_TOOLS]);
-    const ro = session.getActiveToolNames();
-    const readonlyOk = ["read", "grep", "find", "ls"].every((t) => ro.includes(t)) && ["bash", "edit", "write"].every((t) => !ro.includes(t));
-    // ② inMemory 会话仍能生成 sessionId（persistStepSessions=false 时审计索引不丢）
+    const loader = await buildResourceLoader({ cwd: probe, agentDir: join(probe, ".genpi"), extensionFactories: [createGenpiCoreExtension({ projectRoot: probe })] });
+    await loader.reload();
+    const ext = loader.getExtensions().extensions.find((e) => e.path.startsWith("<inline:"));
+    const extOk = Boolean(ext && [...ext.commands.keys()].some((k) => k.includes("genpi-guard")));
+    const sidServices = await pi.createAgentSessionServices({ cwd: probe, agentDir: join(probe, ".genpi") });
+    const { session } = await pi.createAgentSessionFromServices({ services: sidServices, sessionManager: pi.SessionManager.inMemory() });
     const sidOk = /^[0-9a-f-]{36}$/i.test(session.sessionManager.getSessionId());
     await session.dispose();
     rmSync(probe, { recursive: true, force: true });
-    checks.push({ name: `只读工具白名单生效（${chatToolPolicy().length} 项策略）`, ok: readonlyOk });
+    checks.push({ name: "核心扩展装载（guard/记忆/命令）", ok: extOk });
     checks.push({ name: "内存会话 sessionId 可用（审计索引前提）", ok: sidOk });
   } catch (e) {
     checks.push({ name: "SDK 真会话探测", ok: false });

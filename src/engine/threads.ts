@@ -2,7 +2,7 @@
 // 背景（2026-12-27 实践反馈）：一个需求被拆成多个孤立 run——原型一个目录、PRD 一个目录、计划再一个目录，
 // 上下文只承接上一轮、PRD 批完也没有下一步；简单问句还因路由降级被做成 run/文件。
 // 引入 thread 后：同一会话/同一需求共享 threadId + 产物目录，每个 run 仍保留 run.json/phase-history 供审计。
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PathId, RunId } from "../types";
 
@@ -198,6 +198,7 @@ export function formatThreadContext(
   thread: ThreadRecord,
   artifactDir: string,
   priorRuns: ThreadRunRef[],
+  memory?: string,
 ): string {
   const artifacts = listThreadArtifacts(artifactDir);
   const lines = [
@@ -206,6 +207,14 @@ export function formatThreadContext(
     `共享产物目录（沿用已有文件；直接在此目录读写，不要另起炉灶）：${artifactDir}`,
     artifacts.length > 0 ? `已有产物：\n${artifacts.map((f) => `- ${f}`).join("\n")}` : "已有产物：（暂无）",
   ];
+  // v0.4 §2.5/§2.8：current.md 每轮重注——锚点外置，不随上下文增长衰减
+  if (memory && memory.trim().length > 0) {
+    const clipped =
+      memory.length > MEMORY_INJECT_BUDGET_CHARS
+        ? `${memory.slice(0, MEMORY_INJECT_BUDGET_CHARS)}\n<!-- 记忆注入超 20KB 被截断；全文在 current.md -->`
+        : memory;
+    lines.push("# 需求线记忆（每轮重注的当前有效结论——与旧产物冲突时以此为准）", clipped);
+  }
   if (priorRuns.length > 0) {
     lines.push(
       "此前阶段（按时间顺序；其产物已在上面的共享目录中）：",
@@ -242,4 +251,134 @@ export function adoptRunArtifacts(runDir: string, targetDir: string): string[] {
     }
   }
   return copied.sort();
+}
+
+// ---------- 需求线记忆（v0.4 §2.8）：current.md 覆盖式 + history/ 追加归档 ----------
+// 模型写 memory.pending.md（完整新内容）；引擎是唯一写 current.md 的路径（晋升 = 归档旧版 + 预算钳制）。
+// 锚点必须在循环外且每轮重注（§2.5）：上下文再长，current.md 注入不衰减。
+
+export const MEMORY_FILE = "current.md";
+export const MEMORY_PENDING_FILE = "memory.pending.md";
+export const MEMORY_BUDGET_LINES = 500;
+export const MEMORY_INJECT_BUDGET_CHARS = 20_000;
+
+export function memoryFilePath(projectRoot: string, threadId: string): string {
+  return join(threadDir(projectRoot, threadId), MEMORY_FILE);
+}
+
+export function memoryPendingPath(projectRoot: string, threadId: string): string {
+  return join(threadDir(projectRoot, threadId), MEMORY_PENDING_FILE);
+}
+
+export function threadHistoryDir(projectRoot: string, threadId: string): string {
+  return join(threadDir(projectRoot, threadId), "history");
+}
+
+function historyStamp(now: () => Date): string {
+  const d = now();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+/** 超预算截断（纯函数）：保留前 maxLines 行 + 尾注截断标记——记忆永远可注入，不被增长拖垮。 */
+export function clampMemoryLines(md: string, maxLines = MEMORY_BUDGET_LINES): string {
+  const lines = md.split("\n");
+  if (lines.length <= maxLines) return md;
+  return `${lines.slice(0, maxLines).join("\n")}\n\n<!-- 超出 ${maxLines} 行预算被截断；更早内容见 history/ -->`;
+}
+
+export function readThreadMemory(projectRoot: string, threadId: string): string | null {
+  try {
+    const raw = readFileSync(memoryFilePath(projectRoot, threadId), "utf8");
+    return raw.trim().length > 0 ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 晋升记忆：memory.pending.md 存在 → 旧 current.md 归档 history/<stamp>.md → pending 钳预算后成为 current.md。
+ * 原子性：历史先落盘、pending 改名生效；任一步失败 pending 仍在（下轮重试）。无 pending 返回 null。
+ */
+export function promoteThreadMemory(
+  projectRoot: string,
+  threadId: string,
+  now: () => Date = () => new Date(),
+): { archived: boolean; lines: number } | null {
+  const pending = memoryPendingPath(projectRoot, threadId);
+  if (!existsSync(pending)) return null;
+  mkdirSync(threadDir(projectRoot, threadId), { recursive: true });
+  const current = memoryFilePath(projectRoot, threadId);
+  let archived = false;
+  if (existsSync(current)) {
+    mkdirSync(threadHistoryDir(projectRoot, threadId), { recursive: true });
+    renameSync(current, join(threadHistoryDir(projectRoot, threadId), `${historyStamp(now)}.md`));
+    archived = true;
+  }
+  const content = clampMemoryLines(readFileSync(pending, "utf8"));
+  writeFileSync(current, content);
+  rmSync(pending, { force: true });
+  return { archived, lines: content.split("\n").length };
+}
+
+/**
+ * 存量迁移（§4）：conclusion.md 存在且 current.md 缺失 →
+ * 原文全文归档 history/<stamp>-conclusion-original.md；§1（结论）提入 current「已确认结论」（钳 200 行）。
+ * 幂等：已迁移（current.md 在）直接跳过。
+ */
+export function migrateConclusionToMemory(
+  projectRoot: string,
+  threadId: string,
+  now: () => Date = () => new Date(),
+): { created: boolean; archivedTo?: string } {
+  const dir = threadDir(projectRoot, threadId);
+  const conclusionPath = join(dir, "conclusion.md");
+  const current = memoryFilePath(projectRoot, threadId);
+  if (!existsSync(conclusionPath) || existsSync(current)) return { created: false };
+  mkdirSync(threadHistoryDir(projectRoot, threadId), { recursive: true });
+  const raw = readFileSync(conclusionPath, "utf8");
+  const archivedTo = join(threadHistoryDir(projectRoot, threadId), `${historyStamp(now)}-conclusion-original.md`);
+  writeFileSync(archivedTo, raw);
+  const sections = raw.split(/^## /m);
+  const conclusionBody = (sections.find((s) => /^1[.\s]/.test(s)) ?? "")
+    .replace(/^1[.\s][^\n]*\n/, "")
+    .trim();
+  const memory = clampMemoryLines(
+    [
+      "# 需求线记忆",
+      "",
+      "## 当前状态",
+      "- （由存量 conclusion.md 迁移；重写本节以当前实际进度为准）",
+      "",
+      "## 已确认结论",
+      conclusionBody.split("\n").slice(0, 200).join("\n"),
+      "",
+      "## 未决与待确认",
+      "- 见 history/ 原文的「不确定项/待拍板」节",
+      "",
+      "<!-- 迁移自 conclusion.md：全文见 history/*-conclusion-original.md -->",
+    ].join("\n"),
+  );
+  writeFileSync(current, memory);
+  return { created: true, archivedTo };
+}
+
+/** 全项目迁移（genpi migrate / TUI 启动自动触发）：逐需求线幂等迁移。 */
+export function migrateAllThreads(
+  projectRoot: string,
+  now: () => Date = () => new Date(),
+): { threadId: string; created: boolean; archivedTo?: string }[] {
+  const out: { threadId: string; created: boolean; archivedTo?: string }[] = [];
+  const root = threadsRoot(projectRoot);
+  if (!existsSync(root)) return out;
+  try {
+    for (const ent of readdirSync(root, { withFileTypes: true })) {
+      if (!ent.isDirectory()) continue;
+      const r = migrateConclusionToMemory(projectRoot, ent.name, now);
+      out.push({ threadId: ent.name, ...r });
+    }
+  } catch {
+    /* 目录读取失败按无可迁移处理 */
+  }
+  return out;
 }
