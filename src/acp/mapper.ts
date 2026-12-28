@@ -85,7 +85,7 @@ function buildToolCallUpdate(toolCallId: string, name: string, isError: boolean,
 }
 
 /** pi 原生会话事件 → SessionUpdate[]（无结果块过滤——v0.4 无 yaml 协议，流式文本原样透传）。 */
-export function mapPiEvent(ev: unknown, ctx: { workingDir?: string }): SessionUpdate[] {
+export function mapPiEvent(ev: unknown, ctx?: { workingDir?: string }): SessionUpdate[] {
   const e = ev as {
     type?: string;
     toolCallId?: string;
@@ -101,7 +101,7 @@ export function mapPiEvent(ev: unknown, ctx: { workingDir?: string }): SessionUp
     if (ae.type === "thinking_delta" && ae.delta) return [{ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: ae.delta } }];
     return [];
   }
-  if (e?.type === "tool_execution_start" && e.toolCallId) return [buildToolCall(e.toolCallId, e.toolName ?? "tool", e.args, ctx.workingDir)];
+  if (e?.type === "tool_execution_start" && e.toolCallId) return [buildToolCall(e.toolCallId, e.toolName ?? "tool", e.args, ctx?.workingDir)];
   if (e?.type === "tool_execution_end" && e.toolCallId) return [buildToolCallUpdate(e.toolCallId, e.toolName ?? "tool", Boolean(e.isError), e.result)];
   return [];
 }

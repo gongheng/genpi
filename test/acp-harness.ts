@@ -27,7 +27,7 @@ export function cleanupTestDirs(): void {
 /** 假 chat 会话：prompt → 流式回 `echo:<text>`（text_delta）；abort 可中断挂起的 prompt（可控工厂）。 */
 export function fakeChatSessionFactory(opts: { hang?: boolean } = {}): ChatSessionFactory & { sessions: ChatSession[] } {
   const sessions: ChatSession[] = [];
-  const factory = (async () => {
+  const factory = async (): Promise<ChatSession> => {
     const cbs = new Set<(ev: unknown) => void>();
     let aborted = false;
     const session: ChatSession = {
@@ -59,9 +59,8 @@ export function fakeChatSessionFactory(opts: { hang?: boolean } = {}): ChatSessi
     };
     sessions.push(session);
     return session;
-  }) as ChatSessionFactory & { sessions: ChatSession[] };
-  factory.sessions = sessions;
-  return factory;
+  };
+  return Object.assign(factory, { sessions });
 }
 
 export interface AcpHarness {
