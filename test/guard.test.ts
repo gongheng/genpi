@@ -189,7 +189,7 @@ describe("guard：长任务护栏阈值与卡片生成", () => {
     const loader = await buildResourceLoader({
       cwd: root,
       agentDir: join(mkd(), ".genpi"),
-      extensionFactories: [createGenpiCoreExtension({ projectRoot: root, exec: fakeExec({ "git status --porcelain": { code: 128 } }) })],
+      extensionFactories: [createGenpiCoreExtension({ projectRoot: root, exec: fakeExec({ "git status --porcelain": { code: 128 } }) }) as never],
     });
     await loader.reload();
     const res = loader.getExtensions();

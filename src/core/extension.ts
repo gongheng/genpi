@@ -3,9 +3,11 @@
 // 本扩展覆盖全部回合，context 事件的记忆注入随之启用（届时 current.md 注入从 loop-engine 迁来）。
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { Type } from "typebox";
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
 import { GuardSession, appendGuardLog, gitChangedPaths, type Exec } from "./guard";
-import { currentThread, promoteThreadMemory, readThreadMemory } from "../engine/threads";
+import { appendTask, currentTasks, type TaskStatus } from "./tasks";
+import { createThread, currentThread, listThreads, promoteThreadMemory, readThreadMemory, readThread, setCurrentThread } from "../engine/threads";
 
 export interface CoreExtensionOpts {
   projectRoot: string;
@@ -43,9 +45,20 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
       let nudgeShown = false;
       const weakChanged = new Set<string>(); // 无 git 时的兜底数据源（edit/write 路径）
 
-      pi.on("agent_start", () => {
-        stepsThisRun = 0;
-        weakChanged.clear();
+      let shutdownFn: (() => void) | null = null;
+      pi.on("session_start", (_event, ctx) => {
+        shutdownFn = () => ctx.shutdown();
+        shutdownFnRef = shutdownFn;
+        if (ctx.mode !== "tui") return;
+        try {
+          const th = currentThread(opts.projectRoot);
+          ctx.ui.setWidget("genpi-welcome", [
+            `genpi ${"v0.4"} · pi 直连（无路由 · 无门禁）· 需求线：${th ? `${th.title}（${th.id}）` : "对话即建"}`,
+            "纪律：改风险面文件后自动跑不变量（/genpi-guard 看状态 · reset 恢复）· /genpi-thread 管需求线 · 其余与 pi 完全一致",
+          ]);
+        } catch {
+          /* 欢迎区失败不阻塞 */
+        }
       });
       pi.on("tool_execution_end", () => {
         stepsThisRun += 1;
@@ -98,7 +111,7 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
           ctx.ui.notify(guard.statusText(), "info");
         },
       });
-      // 记忆晋升：原生循环收尾时 pending → current（P3 前原生循环仅直答轮；loop-engine 轮由其自晋升）
+      // 记忆晋升：回合结算时 pending → current（旧版归档 history/）
       pi.on("agent_settled", () => {
         try {
           const th = currentThread(opts.projectRoot);
@@ -107,7 +120,105 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
           /* 晋升失败不阻塞 */
         }
       });
-      void readThreadMemory; // P3 启用 context 注入时使用（现由 loop-engine 注入）
+
+      // ---- 每轮重注（§2.5 核心）：before_agent_start 把记忆/事实卡/工作习惯写入系统提示节。
+      // 粒度 = 每个 agent 回合（一次用户输入的整个循环）——上下文再长，锚点每回合重新在场。
+      pi.on("before_agent_start", (event) => {
+        try {
+          let th = currentThread(opts.projectRoot);
+          if (!th) {
+            th = createThread(opts.projectRoot, `需求线 ${new Date().toISOString().slice(0, 10)}`);
+          }
+          try {
+            promoteThreadMemory(opts.projectRoot, th.id);
+          } catch {
+            /* 晋升失败用旧记忆 */
+          }
+          const memory = readThreadMemory(opts.projectRoot, th.id);
+          const factsPath = join(genpiDir, "facts.md");
+          const facts = existsSync(factsPath) ? readFileSync(factsPath, "utf8") : "";
+          event.systemPromptOptions.sections["genpi"] = [
+            "# genpi 工作习惯（遵循）",
+            `- 当前需求线：${th.title}（${th.id}）——同一需求的结论与产物跨回合累积，目录 ${join(genpiDir, "threads", th.id)}`,
+            "- 接到开发/修复/文档交付意图：先调 genpi_task(action=start) 登记；有歧义先问（一轮一问，给选项）",
+            "- 动手前给一份简短清单；每个可独立验证的单元完成后 commit 一次",
+            "- 修 bug 先复现（复现命令/最小用例）再修",
+            "- 完成时汇报：改了什么 / 验证结果（命令与结果）/ commit 列表；并调 genpi_task(action=finish, commits=[…])",
+            "- 改动触及风险面后 genpi 会自动跑不变量验证——未过请按提示修复，不要绕过",
+            "- 需要更新需求线结论时：写完整新内容到该线目录 memory.pending.md（引擎自动归档晋升 current.md）",
+            "- 用户说「先不落文档/交互沟通」时：只讨论；结束时把 ≤10 行摘要（标 unconfirmed）写入 memory.pending.md 的「未决与待确认」节",
+            memory ? `# 需求线记忆（当前有效结论——与旧产物冲突时以此为准）\n${memory}` : "",
+            facts ? `# 项目事实卡（.genpi/facts.md）\n${facts}` : "",
+          ]
+            .filter(Boolean)
+            .join("\n\n");
+        } catch {
+          /* 注入失败不阻塞回合 */
+        }
+      });
+
+      // ---- 轻台账工具（§2.8）：任务登记（习惯由系统提示节引导） ----
+      pi.registerTool({
+        name: "genpi_task",
+        label: "任务登记",
+        description:
+          "登记/更新交付任务。接到明确的开发/修复/文档交付意图时先 start；完成并验证后 finish（附 commits）；用户放弃时 abort。纯问答不要调用。",
+        parameters: Type.Object({
+          action: Type.Union([Type.Literal("start"), Type.Literal("finish"), Type.Literal("abort")]),
+          title: Type.String({ description: "≤20 字任务名" }),
+          note: Type.Optional(Type.String({ description: "一句话补充（做了什么/为何放弃）" })),
+          commits: Type.Optional(Type.Array(Type.String(), { description: "finish 时的 commit 短哈希列表" })),
+        }) as never,
+        execute: async (_id, params) => {
+          const p = params as { action: "start" | "finish" | "abort"; title: string; note?: string; commits?: string[] };
+          const status: TaskStatus = p.action === "start" ? "open" : p.action === "abort" ? "aborted" : "done";
+          appendTask(genpiDir, { id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ts: new Date().toISOString(), title: p.title, status, note: p.note, commits: p.commits });
+          return { content: [{ type: "text", text: `已登记：${p.action} 「${p.title}」` }], details: undefined };
+        },
+      });
+
+      // ---- 需求线管理（§2.7）：/genpi-thread 列表 · new 新建 · switch <id> ----
+      pi.registerCommand("genpi-thread", {
+        description: "需求线：无参列表 · new 新建 · switch <id> 切换",
+        handler: async (args, ctx) => {
+          const a = args.trim();
+          if (!a || a === "list") {
+            const all = listThreads(opts.projectRoot);
+            const cur = currentThread(opts.projectRoot);
+            const lines = all.slice(0, 10).map((x) => `${x.id === cur?.id ? "▶" : " "} ${x.title}（${x.id}）`);
+            ctx.ui.notify(lines.length ? ["需求线：", ...lines].join("\n") : "还没有需求线（对话即建）", "info");
+            return;
+          }
+          if (a === "new") {
+            setCurrentThread(opts.projectRoot, null);
+            ctx.ui.notify("已开新需求线（下一轮对话自动创建）", "info");
+            return;
+          }
+          if (a.startsWith("switch")) {
+            const id = a.slice(6).trim();
+            const th = id ? readThread(opts.projectRoot, id) : null;
+            if (!th) {
+              ctx.ui.notify(`未找到需求线：${id}`, "warning");
+              return;
+            }
+            setCurrentThread(opts.projectRoot, th.id);
+            ctx.ui.notify(`已切换：${th.title}（${th.id}）`, "info");
+            return;
+          }
+          ctx.ui.notify("用法：/genpi-thread [list | new | switch <id>]", "info");
+        },
+      });
+      void currentTasks;
     },
   };
 }
+
+/** SIGINT 优雅退出（app.ts 调用）：扩展已绑定（session_start 触发过）→ ctx.shutdown；未绑定 → false（调用方 exit 130）。 */
+export function requestShutdown(): boolean {
+  if (shutdownFnRef) {
+    shutdownFnRef();
+    return true;
+  }
+  return false;
+}
+let shutdownFnRef: (() => void) | null = null;

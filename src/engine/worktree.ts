@@ -2,7 +2,14 @@
 import { exec as nodeExec } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import type { GitOps } from "./loop-engine";
+// v0.4：GitOps 接口本地化（原引用 loop-engine，已拆除；签名与 v0.3 兼容——worktree/清理/预览/MR 仍被 clean 命令使用）
+export interface GitOps {
+  ensureWorktree(projectRoot: string, runId: string, branchPrefix: string, worktreeDir: string): Promise<{ path: string; baseSha?: string; created: boolean }>;
+  setup(worktreeDir: string, command: string, signal?: AbortSignal): Promise<{ code: number; out: string }>;
+  mrPreview(worktreeDir: string, baseSha?: string): Promise<string | null>;
+  pushAndMr(worktreeDir: string, opts: { mrTarget: string; runId: string; summary: string; bodyFile?: string }): Promise<{ mode: "mr" | "manual"; url: string }>;
+  mergeAndClean(projectRoot: string, worktreeDir: string, o: { runId: string; prUrl: string }): Promise<{ ok: boolean; note: string; prUrl: string }>;
+}
 
 const pexec = promisify(nodeExec);
 
