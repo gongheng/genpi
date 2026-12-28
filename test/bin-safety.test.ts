@@ -303,7 +303,7 @@ describe("进程安全层（契约 28：崩溃可观测 / 终端恢复 / 后代�
         expect(r.stderr).toContain("未知参数：--instal x");
         const r2 = spawnSync(process.execPath, [join(repoRoot, "bin", "genpi.mjs"), "--resume"], { encoding: "utf8", env, timeout: 20_000 });
         expect(r2.status).toBe(2);
-        expect(r2.stderr).toContain("--resume 需要 <runId>");
+        expect(r2.stderr).toContain("未知参数：--resume");
       } finally {
         rmSync(home, { recursive: true, force: true });
       }
