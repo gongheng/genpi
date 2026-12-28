@@ -316,3 +316,20 @@ describe("initCards gitignore 收纳（v0.5）", () => {
     expect(readFileSync(join(root, ".gitignore"), "utf8").split("\n").filter((l) => l.trim() === ".genpi/")).toHaveLength(1);
   });
 });
+
+// ---------- 自审修正回归（2026-12-29 自检发现） ----------
+
+describe("自审修正回归", () => {
+  it("修正①：路径段级过滤——用户路径 apps/my.genpi/x.ts 不被误过滤，.genpi/ 段仍被过滤", async () => {
+    const session = new GuardSession({
+      cwd: "/p",
+      exec: fakeExec({ "npm test": { code: 0 }, "./gradlew test": { code: 0 } }),
+      readCard: (name) => (name === "risk.md" ? RISK_MD.replace("**", "**") : INV_MD),
+      log: () => {},
+    });
+    const r = await session.evaluate(["apps/my.genpi/x.ts", ".genpi/tasks.jsonl", "lib/core/guard.ts"], { notify: () => {}, sendRepair: () => {} });
+    expect(r.hit).toEqual(["lib/core/guard.ts"]); // my.genpi 保留；.genpi 段被滤
+  });
+
+
+});

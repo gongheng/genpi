@@ -2,6 +2,7 @@
 // P2 与 v0.3 编排扩展并存（原生循环当前承载直答轮，run 走 loop-engine）；P3 拆除 loop-engine 后，
 // 本扩展覆盖全部回合，context 事件的记忆注入随之启用（届时 current.md 注入从 loop-engine 迁来）。
 import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { Type } from "typebox";
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
@@ -70,18 +71,16 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
         stepsThisRun = 0;
         weakChanged.clear();
         nudgeShown = false;
-        // 回合基线（冒烟 20261228 修正）：本回合变更 = baseSha..HEAD 已提交 ∪ status 未提交——
-        // 模型收尾 commit 后 status 为空，仅看 status 会使 guard 对已提交变更失明
         riskWarned = false;
         isolationAdvised = false;
         riskGlobsCache = parseRiskGlobs(readCard("risk.md") ?? "");
-        void (opts.exec ?? defaultExec)("git rev-parse HEAD", opts.projectRoot)
-          .then((r) => {
-            turnBaseSha = r.exitCode === 0 ? r.output.trim() || null : null;
-          })
-          .catch(() => {
-            turnBaseSha = null;
-          });
+        // 自审修正：同步取基线（本地 rev-parse 毫秒级）——原 async 实现与 agent_end 竞速，
+        // 首轮未落定时 turnBaseSha=null → ls-files 分支把全仓文件当本回合变更（假触发）
+        try {
+          turnBaseSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: opts.projectRoot, encoding: "utf8" }).stdout?.trim() || null;
+        } catch {
+          turnBaseSha = null;
+        }
       });
       pi.on("tool_execution_end", () => {
         stepsThisRun += 1;

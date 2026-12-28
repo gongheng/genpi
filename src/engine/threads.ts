@@ -302,20 +302,30 @@ export function clampMemorySections(md: string, totalBudget = MEMORY_BUDGET_LINE
   const sections: { name: string; lines: string[] }[] = [];
   for (const line of lines) {
     const m = /^## (.+)$/.exec(line.trim());
-    if (m && MEMORY_SECTION_BUDGETS[m[1]!.trim()] !== undefined) {
+    if (m) {
+      // 任何「## 节」都成节（自审修正：未知节混进 header 会让兜底截断吞掉后续全部节）
       sections.push({ name: m[1]!.trim(), lines: [line] });
       continue;
     }
     if (sections.length > 0) sections[sections.length - 1]!.lines.push(line);
     else header.push(line);
   }
-  const fixedBudget = sections.reduce((acc, s) => acc + (s.name === "已确认结论" ? 0 : MEMORY_SECTION_BUDGETS[s.name] ?? s.lines.length), 0);
+  // 自审修正：非核心节按「预算上限与实际行数取小」计入固定预算——否则总输出可超 totalBudget
+  const fixedBudget = sections.reduce(
+    (acc, s) => acc + (s.name === "已确认结论" ? 0 : Math.min(s.lines.length, MEMORY_SECTION_BUDGETS[s.name] ?? 30)),
+    0,
+  );
   const coreBudget = Math.max(20, totalBudget - header.length - fixedBudget);
   const out: string[] = [...header];
   for (const s of sections) {
-    const budget = s.name === "已确认结论" ? coreBudget : MEMORY_SECTION_BUDGETS[s.name] ?? s.lines.length;
+    const budget = s.name === "已确认结论" ? coreBudget : MEMORY_SECTION_BUDGETS[s.name] ?? Math.min(s.lines.length, 30);
     out.push(...s.lines.slice(0, budget));
     if (s.lines.length > budget) out.push(`<!-- 「${s.name}」超预算截断（${s.lines.length}→${budget} 行）；更早内容见 history/ -->`);
+  }
+  // 总预算兜底（自审修正③）：未知自定义节全行保留后，总长仍可能超限——末尾硬截并标注
+  if (out.length > totalBudget) {
+    out.push(...["", "<!-- 超出总预算被截断；全文见 history/ -->"].slice(0, 2));
+    return out.slice(0, totalBudget + 2).join("\n");
   }
   return out.join("\n");
 }
@@ -381,10 +391,14 @@ export function promoteThreadMemory(
     renameSync(current, join(threadHistoryDir(projectRoot, threadId), `${historyStamp(now)}.md`));
     archived = true;
   }
-  const content = clampMemorySections(readFileSync(pending, "utf8"));
-  writeFileSync(current, content);
-  rmSync(pending, { force: true });
-  releasePromoteLock(threadDir(projectRoot, threadId));
+  let content = "";
+  try {
+    content = clampMemorySections(readFileSync(pending, "utf8"));
+    writeFileSync(current, content);
+    rmSync(pending, { force: true });
+  } finally {
+    releasePromoteLock(threadDir(projectRoot, threadId)); // 自审修正：写盘失败也不泄漏锁（原实现 rmSync 抛错锁滞留 30s）
+  }
   return { archived, lines: content.split("\n").length };
 }
 

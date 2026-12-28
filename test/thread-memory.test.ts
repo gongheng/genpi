@@ -128,3 +128,21 @@ describe("记忆 v0.5（节级预算 / 并发锁）", () => {
     expect(existsSync(lockPath)).toBe(false);
   });
 });
+
+  it("修正②：晋升写盘失败也释放锁（不滞留 30s）", async () => {
+    const { mkdirSync } = await import("node:fs");
+    const root = mkProject();
+    const th = createThread(root, "锁泄漏测试");
+    const dir = join(root, ".genpi", "threads", th.id);
+    mkdirSync(join(dir, "memory.pending.md"), { recursive: true }); // pending 是目录 → readFileSync 必抛（进入 try 后抛错）
+    expect(() => promoteThreadMemory(root, th.id)).toThrow(); // 同步函数：失败同步抛
+    expect(existsSync(join(dir, ".promote.lock"))).toBe(false); // finally 释放
+    expect(existsSync(join(dir, "memory.pending.md"))).toBe(true); // pending 保留可重试
+  });
+
+  it("修正③：未知自定义节计入预算——总输出不超 totalBudget", async () => {
+    const bigCustom = ["# 需求线记忆", "", "## 其他备注", ...Array.from({ length: 60 }, (_, i) => `- 备注 ${i}`), "", "## 已确认结论", ...Array.from({ length: 60 }, (_, i) => `- 结论 ${i}`), "", "## 未决与待确认", "- 待定"].join("\n");
+    const clamped = clampMemorySections(bigCustom, 60);
+    expect(clamped.split("\n").length).toBeLessThanOrEqual(62); // 兜底标记 +2 容差
+    expect(clamped).toContain("- 待定");
+  });

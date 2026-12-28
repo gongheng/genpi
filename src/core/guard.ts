@@ -271,7 +271,8 @@ export class GuardSession {
     const items = invMd ? parseInvariants(invMd) : [];
     if (globs.length === 0 || items.length === 0) return { outcome: "idle", hit: [] }; // 未配置卡 → 钩子不设防（init 生成）
     // 引擎自写路径不触发（防自咬：guard-log/tasks/记忆晋升命中 "**" 类宽风险面——冒烟 20261228 实测）
-    const ownFree = changedPaths.filter((p) => !p.replace(/\\/g, "/").includes(".genpi/"));
+    // 路径段级匹配：只过滤真正的引擎目录段（.includes 子串会误伤 apps/my.genpi/x.ts 这类用户路径）
+    const ownFree = changedPaths.filter((p) => !p.split(/[\\/]/).includes(".genpi"));
     const hit = matchAnyPath(ownFree, globs);
     if (hit.length === 0) {
       this.repairRounds = 0;
