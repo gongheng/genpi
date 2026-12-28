@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   buildRepairContent,
+  gitTurnChangedPaths,
   GuardSession,
   gitChangedPaths,
   globToRegex,
@@ -196,5 +197,21 @@ describe("guard：长任务护栏阈值与卡片生成", () => {
     const core = res.extensions.find((e) => e.path.startsWith("<inline:"));
     expect(core).toBeDefined();
     expect([...core!.commands.keys()].some((k) => k.includes("genpi-guard"))).toBe(true);
+  });
+});
+
+describe("guard：回合级变更（冒烟 20261228 修正）", () => {
+  it("已提交变更 ∪ 未提交 status 的并集；首回合无提交取 ls-files", async () => {
+    const committed = await gitTurnChangedPaths("/p", "abc123", fakeExec({
+      "git status --porcelain": { code: 0, out: "" },
+      "git diff --name-only abc123..HEAD": { code: 0, out: "src/money/Money.kt\nlib/a.ts" },
+    }));
+    expect(committed).toEqual(["src/money/Money.kt", "lib/a.ts"]);
+    const firstTurn = await gitTurnChangedPaths("/p", null, fakeExec({
+      "git status --porcelain": { code: 0, out: "" },
+      "git ls-files": { code: 0, out: "a.ts\nb.ts" },
+    }));
+    expect(firstTurn).toEqual(["a.ts", "b.ts"]);
+    expect(await gitTurnChangedPaths("/p", "abc", fakeExec({ "git status --porcelain": { code: 128 } }))).toBeNull();
   });
 });

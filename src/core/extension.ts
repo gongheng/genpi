@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
-import { GuardSession, appendGuardLog, gitChangedPaths, type Exec } from "./guard";
+import { GuardSession, appendGuardLog, defaultExec, gitTurnChangedPaths, type Exec } from "./guard";
 import { appendTask, currentTasks, type TaskStatus } from "./tasks";
 import { createThread, currentThread, listThreads, promoteThreadMemory, readThreadMemory, readThread, setCurrentThread } from "../engine/threads";
 
@@ -60,6 +60,21 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
           /* 欢迎区失败不阻塞 */
         }
       });
+      let turnBaseSha: string | null = null;
+      pi.on("agent_start", () => {
+        stepsThisRun = 0;
+        weakChanged.clear();
+        nudgeShown = false;
+        // 回合基线（冒烟 20261228 修正）：本回合变更 = baseSha..HEAD 已提交 ∪ status 未提交——
+        // 模型收尾 commit 后 status 为空，仅看 status 会使 guard 对已提交变更失明
+        void (opts.exec ?? defaultExec)("git rev-parse HEAD", opts.projectRoot)
+          .then((r) => {
+            turnBaseSha = r.exitCode === 0 ? r.output.trim() || null : null;
+          })
+          .catch(() => {
+            turnBaseSha = null;
+          });
+      });
       pi.on("tool_execution_end", () => {
         stepsThisRun += 1;
       });
@@ -76,7 +91,7 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
       pi.on("agent_end", async (_event, ctx) => {
         try {
           if (guard.halted) return;
-          const gitPaths = await gitChangedPaths(opts.projectRoot, opts.exec);
+          const gitPaths = await gitTurnChangedPaths(opts.projectRoot, turnBaseSha, opts.exec);
           const changed = gitPaths ?? [...weakChanged];
           const outcome = await guard.evaluate(changed, {
             notify: (message, type) => ctx.ui.notify(message, type),

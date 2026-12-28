@@ -1,3 +1,5 @@
+> ⚠️ v0.3 遗留文档：描述的路由/状态机/门禁机制已在 v0.4 拆除（见 redesign-v0.4-plan.md）。仅作历史参考。
+
 # 节点化能力使用指南（契约 16 扩展 / 35 / 36）
 
 > 一句话：genpi 的每个流程节点（CLARIFY/DESIGN/PLAN/IMPLEMENT/REVIEW/VERIFY/CRITIC…）可以各配专属模型、

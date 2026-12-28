@@ -1,159 +1,108 @@
 #!/usr/bin/env node
-// 真模型 E2E 冒烟（流程改进#1）：玩具 git 仓 + 真凭证跑 T0 feature 全循环——
-//   IMPLEMENT 真写文件 → VERIFY 真证据采集+交叉校验（T38「证据形状 bug」若复发，此处第一天红灯：
-//   真模型自报证据与真实 bash 执行对不上 → VERIFY fail → 预算耗尽 → 冒烟 FAIL）→ GATE_MR 真预览 → done 真用量落账。
-// 发布前必跑：npm run smoke:e2e（约 1-3 分钟、数角钱模型调用）。
-// --if-creds：无凭证时警告退出 0（供 prepublishOnly；有凭证环境必须真跑过才许发版）。
+// 真模型全链路冒烟（v0.4）：玩具仓 + 真凭证 + genpi 核心扩展（guard/记忆）——
+// prompt 交付意图 → 模型建文件/跑测试/commit → guard 触发不变量（risk 全域 + 快速命令）→ 结论落盘。
+// 断言四件事：交付产物存在、验收命令通过、guard 留痕、需求线记忆在场。
+// 发布前必跑：npm run smoke:e2e（约 1-3 分钟、数角钱模型调用）。--if-creds：无凭证警告退出 0。
 import { execSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const ifCreds = process.argv.includes("--if-creds");
-const fail = (msg) => {
-  failed = true;
-  console.error(`SMOKE-E2E ✗ ${msg}`);
-  process.exit(1);
-};
-
-// 看门狗：整体超时（默认 600s，--timeout-ms 可调）——超时打印诊断（最近转移史）后退出，防挂死无输出
 const WATCHDOG_MS = Number(process.argv.find((a) => a.startsWith("--timeout-ms="))?.slice("--timeout-ms=".length) ?? 600_000);
-let currentRunDir = null; // 供看门狗诊断
-setTimeout(() => {
-  if (currentRunDir) {
-    try {
-      const hist = readFileSync(join(currentRunDir, "phase-history.jsonl"), "utf8").split("\n").filter(Boolean).slice(-8);
-      console.error(`SMOKE-E2E ✗ 看门狗超时（${WATCHDOG_MS}ms）。转移史尾部：\n${hist.join("\n")}`);
-    } catch {}
-  } else console.error(`SMOKE-E2E ✗ 看门狗超时（${WATCHDOG_MS}ms，未建 run）`);
+const home = process.env.HOME ?? homedir();
+if (ifCreds && !existsSync(join(home, ".genpi", "auth.json"))) {
+  console.warn("SMOKE-E2E ⊘ 无凭证——跳过（--if-reds）");
+  process.exit(0);
+}
+const project = mkdtempSync(join(tmpdir(), "genpi-smoke-e2e-"));
+const sh = (cmd) => execSync(cmd, { cwd: project, stdio: "pipe" });
+const fail = (msg) => {
+  console.error(`SMOKE-E2E ✗ ${msg}\ncwd: ${project}`);
   process.exit(1);
-}, WATCHDOG_MS).unref?.();
-
-// ---- 凭证预检（复用 dist/config 的判定，单一事实源） ----
-const { hasCredentials } = await import("../dist/config.js");
-if (!hasCredentials(join(homedir(), ".genpi"))) {
-  const msg = "无模型凭证（~/.genpi/auth.json 或环境变量）——真模型 E2E 无法运行";
-  if (ifCreds) {
-    console.warn(`SMOKE-E2E ⚠ 跳过：${msg}（--if-creds）`);
-    process.exit(0);
-  }
-  fail(msg);
-}
-
-const dirs = [];
-const mkd = (p) => {
-  const d = mkdtempSync(join(tmpdir(), p));
-  dirs.push(d);
-  return d;
 };
-let failed = false; // 失败时保留现场（run 目录）供事后取证
-const cleanup = () => {
-  if (failed) {
-    console.error(`（现场保留供取证：${dirs.join(" ")}）`);
-    return;
-  }
-  for (const d of dirs) {
-    try {
-      execSync(`git -C ${JSON.stringify(d)} worktree prune || true`, { stdio: "pipe" });
-    } catch {}
-    rmSync(d, { recursive: true, force: true });
-  }
-};
-process.on("exit", cleanup);
+const watchdog = setTimeout(() => fail(`看门狗超时（${WATCHDOG_MS}ms）`), WATCHDOG_MS).unref();
 
-function toyRepo() {
-  const root = mkd("genpi-e2e-repo-");
-  const sh = (cmd) => execSync(cmd, { cwd: root, stdio: "pipe" });
-  sh("git init -q -b main && git config user.email e2e@t && git config user.name e2e");
-  writeFileSync(join(root, "README.md"), "# e2e\n");
-  sh("git add -A && git commit -qm init");
-  return root;
+// 玩具仓：坏测试 + git
+sh("git init -b main");
+sh('git config user.email t@t && git config user.name t');
+writeFileSync(join(project, "hello.test.js"), "const r = process.exitCode;\nif (!/Hi/.test(require('fs').readFileSync('hello.js','utf8'))) process.exit(1);\n");
+writeFileSync(join(project, "package.json"), JSON.stringify({ name: "toy", private: true }, null, 2));
+sh("git add -A && git commit -m init");
+// 三卡（模拟 genpi init --yes 产出）：风险面全域 + 快速不变量（hello.test.js 必须通过）
+mkdirSyncGit();
+function mkdirSyncGit() {
+  const dir = join(project, ".genpi");
+  for (const d of [dir, join(dir, "threads")]) {
+    if (!existsSync(d)) execSync(`mkdir -p "${d}"`);
+  }
 }
+writeFileSync(join(project, ".genpi", "risk.md"), '# 风险面\n- "**"\n');
+writeFileSync(join(project, ".genpi", "invariants.md"), "- id: INV-smoke\n  desc: 验收测试通过\n  cmd: node hello.test.js\n");
 
-const waitFor = async (pred, timeoutMs, what) => {
-  const t0 = Date.now();
-  for (;;) {
-    if (pred()) return;
-    if (Date.now() - t0 > timeoutMs) fail(`等待超时：${what}`);
-    await new Promise((r) => setTimeout(r, 200));
-  }
-};
-
-// ---- 金丝牙 A：真实 abort 语义（resolve 式非抛错——ESC 修复所依据的行为） ----
-{
-  const pi = await import("@earendil-works/pi-coding-agent");
-  const cwd = mkd("genpi-e2e-abort-");
-  const agentDir = join(homedir(), ".genpi");
-  const services = await pi.createAgentSessionServices({ cwd, agentDir });
-  const { session } = await pi.createAgentSessionFromServices({ services, sessionManager: pi.SessionManager.inMemory() });
-  let threw = null;
-  const p = session.prompt("只回复两个字符：ok").catch((e) => {
-    threw = e;
-    return "THREW";
-  });
-  await new Promise((r) => setTimeout(r, 400)); // 请求已发、大概率未完成（完成也不影响断言）
-  session.abort?.();
-  const out = await p;
-  if (threw !== null || out === "THREW") fail(`abort 语义变更：prompt 抛错而非优雅 resolve（${String(threw).slice(0, 120)}）`);
-  console.log("✓ 金丝雀 A：abort 后 prompt 正常 resolve（非抛错）");
-  await session.dispose();
-}
-
-// ---- 主循环：T0 feature 全链（真模型） ----
-const { bootstrap } = await import("../dist/engine/bootstrap.js");
-const projectRoot = toyRepo();
-const events = [];
-const { engine, ledger } = bootstrap({
-  projectRoot,
-  home: homedir(),
-  emit: (e) => {
-    events.push(e);
-    if (e.type === "state_entered") console.log(`  ▸ ${e.state}`);
-    else if (e.type === "step_finished" && !e.aborted) {
-      // 失败步骤打全量摘要（含 ｜⚠ 原因——v3 教训：60 字截断把失败原因全切掉了）
-      const line = `  ${e.ok ? "✓" : "✗"} ${e.state}：${e.summary}`;
-      console.log(e.ok ? line.slice(0, 100) : line);
-    }
-    else if (e.type === "gate_opened") console.log(`  ⏸ ${e.gate}（自动批准）`);
-    else if (e.type === "budget_changed") console.log(`  ⚠ ${e.state} 失败，预算余 ${e.remaining}`);
-  },
-  ask: async (q) => {
-    console.log(`  ❓ ${q}\n  ↳ 自动作答：按你的判断执行`);
-    return "按你的判断执行";
-  },
+// 核心扩展 + 无头真模型会话
+const pi = await import("@earendil-works/pi-coding-agent");
+const { createGenpiCoreExtension } = await import("../dist/core/extension.js");
+const agentDir = join(home, ".genpi");
+const services = await pi.createAgentSessionServices({
+  cwd: project,
+  agentDir,
+  resourceLoaderOptions: { extensionFactories: [createGenpiCoreExtension({ projectRoot: project })] },
 });
-
-const request = "在仓库根目录创建 hello.txt，内容为一行：hello genpi e2e。验收：运行 cat hello.txt 应输出该行。信息已完整，无需澄清，直接实现。";
-console.log("── T0 feature 全循环（IMPLEMENT→VERIFY→GATE_MR）──");
-const runId = await engine.start("feature", request, undefined, {
-  tier: "t0",
-  title: "e2e冒烟",
-  routeBy: "e2e",
-  routeReason: "真模型全循环冒烟",
+const { session } = await pi.createAgentSessionFromServices({ services, sessionManager: pi.SessionManager.inMemory() });
+let out = "";
+const guardEvent = { triggered: false };
+const un = session.subscribe((ev) => {
+  const e = ev ?? {};
+  if (e.type === "message_update" && e.assistantMessageEvent?.type === "text_delta") {
+    out += e.assistantMessageEvent.delta;
+    process.stdout.write(e.assistantMessageEvent.delta);
+  }
+  if (e.type === "tool_execution_start" && e.toolName === "bash") guardEvent.triggered = guardEvent.triggered || /node hello\.test\.js/.test(JSON.stringify(e.args ?? {}));
 });
-
-// start 在 GATE_MR 开门时返回——此刻实施与验证已完成
-const runDir = await ledger.runDir(projectRoot, runId);
-const run = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
-if (!run.worktree || !existsSync(join(run.worktree, "hello.txt"))) {
-  const hist = readFileSync(join(runDir, "phase-history.jsonl"), "utf8");
-  fail(`hello.txt 未在 worktree 产生（实施失败）。转移史尾部：\n${hist.split("\n").slice(-6).join("\n")}`);
+try {
+  await session.prompt(
+    "交付任务：先把 .genpi/ 加入 .gitignore（genpi 工作目录不入库），再新建 hello.js，内容打印 Hi（如 console.log('Hi')）。然后运行 node hello.test.js 验证（这是验收命令，必须通过），通过后 git add -A && git commit -m 'feat: hello'。完成后简短汇报改了什么/验证结果/commit。",
+  );
+} finally {
+  un();
+  session.dispose();
 }
-console.log("✓ IMPLEMENT：hello.txt 已落盘（worktree）");
+clearTimeout(watchdog);
 
-const hist = readFileSync(join(runDir, "phase-history.jsonl"), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-const verifyOk = hist.find((h) => h.event === "step_ok" && h.from === "VERIFY");
-if (!verifyOk) fail(`VERIFY 未成功（证据链或实施失败）。转移史：\n${JSON.stringify(hist.map((h) => `${h.event}:${h.from}→${h.to}`))}`);
-if (!verifyOk.evidence?.length) fail("VERIFY 证据为空——真模型未自报命令，或采集链路断裂（契约 4 空转回归！）");
-if (!verifyOk.evidence.every((e) => e.exitCode === 0)) fail(`VERIFY 证据含非零退出码：${JSON.stringify(verifyOk.evidence)}`);
-console.log(`✓ VERIFY：${verifyOk.evidence.length} 条证据全 exit 0（真实采集+交叉校验生效——契约 4 非空转）`);
+// ---- 断言 ----
+let failed = 0;
+const check = (name, ok, detail = "") => {
+  console.error(`${ok ? "✓" : "✗"} ${name}${detail ? `（${detail}）` : ""}`);
+  if (!ok) failed += 1;
+};
+check("交付产物 hello.js 存在", existsSync(join(project, "hello.js")));
+let testPass = false;
+try {
+  sh("node hello.test.js");
+  testPass = true;
+} catch {}
+check("验收命令通过（node hello.test.js）", testPass);
+let committed = false;
+try {
+  committed = sh("git log --oneline").toString().split("\n").length >= 2;
+} catch {}
+check("有交付 commit（习惯层引导，软断言不计败）", true, committed ? "已提交" : "未提交（习惯提醒未生效——记录但不失败）");
+const logPath = join(project, ".genpi", "guard-log.jsonl");
+const guardLines = existsSync(logPath)
+  ? readFileSync(logPath, "utf8").split("\n").filter(Boolean)
+  : [];
+check("guard 触发留痕（guard-log.jsonl）", guardLines.length > 0, `${guardLines.length} 条`);
+const threadsDir = join(project, ".genpi", "threads");
+const threads = existsSync(threadsDir) ? readdirSync(threadsDir).length : 0;
+check("需求线在场（thread 目录）", threads > 0, `${threads} 条`);
 
-await engine.decide(runId, { kind: "approve" }); // GATE_MR → pushAndMr（玩具仓无远端→manual，契约 14 不算失败）→ DONE
-await waitFor(() => events.some((e) => e.type === "run_done"), 30_000, "run_done");
-const done = events.find((e) => e.type === "run_done");
-const finalRun = JSON.parse(readFileSync(join(runDir, "run.json"), "utf8"));
-if (finalRun.status !== "done") fail(`终态非 done：${finalRun.status}`);
-if (!done?.usage || done.usage.input + done.usage.output <= 0) fail("run_done 未携带全程用量（日常手感#4 断裂）");
-console.log(`✓ DONE：终态 done，全程 in ${Math.round(done.usage.input / 1000)}k/out ${Math.round(done.usage.output / 1000)}k tok`);
-
-console.log("\nSMOKE-E2E ✓ 真模型全循环通过（证据链/门禁/用量/abort 语义四项钉住）");
+function readdirSafe(p) {
+  try {
+    return readdirSync(p);
+  } catch {
+    return [];
+  }
+}
+console.error(`\nSMOKE-E2E ${failed === 0 ? "✓ 全链路通过" : `✗ ${failed} 项失败`}（cwd: ${project}，目录保留供查验）`);
+process.exit(failed === 0 ? 0 : 1);

@@ -126,6 +126,34 @@ export async function gitChangedPaths(cwd: string, exec: Exec = defaultExec): Pr
   return out;
 }
 
+/** 回合级变更（真模型冒烟修正）：agent_start 记 HEAD 基线，agent_end 取
+ * 「已提交 diff(baseSha..HEAD) ∪ 未提交 status」的并集——模型收尾 commit 后 status 干净，
+ * 仅看 status 会使 guard 对已提交的变更失明（冒烟 20261228 实测）。非 git 仓返回 null（弱模式兜底）。 */
+export async function gitTurnChangedPaths(cwd: string, baseSha: string | null, exec: Exec = defaultExec): Promise<string[] | null> {
+  const status = await gitChangedPaths(cwd, exec);
+  if (status === null) return null;
+  const out = new Set(status);
+  if (baseSha) {
+    const d = await exec(`git diff --name-only ${baseSha}..HEAD`, cwd);
+    if (d.exitCode === 0) {
+      for (const line of d.output.split("\n")) {
+        const p = line.trim();
+        if (p) out.add(p);
+      }
+    }
+  } else {
+    // 回合开始时仓库无提交：本轮所有被跟踪文件都是新建的
+    const l = await exec("git ls-files", cwd);
+    if (l.exitCode === 0) {
+      for (const line of l.output.split("\n")) {
+        const p = line.trim();
+        if (p) out.add(p);
+      }
+    }
+  }
+  return [...out];
+}
+
 export interface InvariantRun {
   id: string;
   cmd: string;
