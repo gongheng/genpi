@@ -14,7 +14,7 @@ import { applyDataRoot } from "../config";
 import { markTuiStarted } from "../safety";
 import { bootstrap } from "../engine/bootstrap";
 import { isResumable } from "../engine/ledger";
-import { addRunToThread, adoptRunArtifacts, createThread, currentThread, readThread, setCurrentThread, threadDir } from "../engine/threads";
+import { addRunToThread, adoptRunArtifacts, createThread, currentThread, migrateAllThreads, readThread, setCurrentThread, threadDir } from "../engine/threads";
 import { fmtUsage } from "../engine/loop-engine";
 import { RunQueue, type QueuedRequest, type QueuedRoute } from "../engine/queue";
 import { UPGRADE_TOOL_NAME, chatToolPolicy, heuristicRoute, isQuestionShaped, parsePrefix, routeRequest } from "../router";
@@ -1038,6 +1038,14 @@ export async function runTui(opts: RunTuiOptions): Promise<number> {
           const queued = await runQueue.list();
           if (queued.length > 0) {
             welcomeLines.push("", `📥 队列有 ${queued.length} 个待办（任一 run 结束后自动接续 · /genpi-queue 查看）`);
+          }
+          try {
+            const migrated = migrateAllThreads(opts.projectRoot);
+            if (migrated.some((m) => m.created)) {
+              welcomeLines.push("📦 存量 conclusion.md 已迁移为需求线记忆（current.md；原文归档 history/）");
+            }
+          } catch {
+            /* 迁移失败不阻塞启动 */
           }
           pushStartupNotices(welcomeLines);
           uiRef?.setWidget("genpi-welcome", welcomeLines);

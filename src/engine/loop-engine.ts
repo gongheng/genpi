@@ -13,7 +13,7 @@ import { ARTIFACT_FILE, artifactDefect, criticBlockedItems, readCriticVerdict } 
 import { ensureTempGitignored, prototypeLinkDefect, screenshotsDir } from "./prototype";
 import { VERIFY_SECTION, emptyFactsTemplate, trimFactsForInjection } from "./facts";
 import { masksExitCode } from "../agent/step-runner";
-import { addRunToThread, formatThreadContext, readThread, threadDir } from "./threads";
+import { addRunToThread, formatThreadContext, promoteThreadMemory, readThread, readThreadMemory, threadDir } from "./threads";
 
 export interface ResourceProvider {
   byState(state: StateId): string[];
@@ -1141,7 +1141,13 @@ export class LoopEngine {
             /* 前序 run 已清理：跳过（产物目录仍在需求线中） */
           }
         }
-        threadContext = formatThreadContext(thread, adir, priorRuns);
+        // v0.4 §2.8：pending 记忆晋升（旧版归档 history/）→ current.md 每轮重注（锚点外置，§2.5）
+        try {
+          promoteThreadMemory(this.deps.projectRoot, thread.id);
+        } catch {
+          /* 晋升失败不阻塞注入（旧记忆仍在） */
+        }
+        threadContext = formatThreadContext(thread, adir, priorRuns, readThreadMemory(this.deps.projectRoot, thread.id) ?? undefined);
       }
     }
     return [

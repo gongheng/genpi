@@ -15,6 +15,7 @@ import { encodeCwd, executeSessionCleanup, planSessionCleanup, pruneEmptySession
 import type { PhaseHistoryEntry } from "../src/engine/ledger";
 import { computeStats, computeRoutingStats, formatStats, formatRoutingStats } from "../src/stats";
 import { initFacts } from "../src/engine/facts";
+import { migrateAllThreads } from "../src/engine/threads";
 
 /** CLI 帮助（用户第一触点）：与 README「使用」节保持同步——新能力必须进这里，否则用户只能靠读源码发现 */
 const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌 pi）
@@ -26,6 +27,7 @@ const HELP_TEXT = `genpi ${VERSION} — 机器强制的开发循环 TUI（内嵌
   genpi stats [--json]        台账聚合：首验通过率/DEBUG 介入/门禁驳回/budget 烧毁/时长/用量/路由校准（分歧·判源·延迟）——纪律价值的实测数字
   genpi facts                 项目事实卡查看（.genpi/facts.md——已验证命令自动记录 + 手工区；每 step 自动注入）
   genpi init [--yes] [--force]
+  genpi migrate               → 存量 conclusion.md 迁移为需求线记忆（current.md + history/，幂等）
                               事实卡初始化：扫描仓库生成草稿（包管理器/构建测试命令/CI 自动识别），约定/禁区留人工；
                               --yes 免审直写合并；--force 重建已填节（引擎独占节永不碰）；幂等：输入未变即跳过
   genpi --demo-run            无模型演示模式（无需凭证）
@@ -171,6 +173,19 @@ export async function main(argv: string[]): Promise<number> {
       return 2;
     }
     return runsCli(args.activeOnly, projectRoot);
+  }
+  if (argv[0] === "migrate") {
+    // v0.4 §4：存量 conclusion.md → current.md/history 迁移（幂等；TUI 启动也会自动触发）
+    const results = migrateAllThreads(projectRoot);
+    const created = results.filter((r) => r.created);
+    if (created.length === 0) {
+      console.log("没有需要迁移的需求线（全部已是 current.md 结构）。");
+    } else {
+      for (const r of created) {
+        console.log(`✔ ${r.threadId}：current.md 已生成${r.archivedTo ? `，原文归档 ${r.archivedTo}` : ""}`);
+      }
+    }
+    return 0;
   }
   if (argv[0] === "init") {
     // 上下文初始化（契约 37 扩展）：扫描仓库生成事实卡草稿，人审后应用——约定/禁区是人的业务判断，引擎只填确定性的节
