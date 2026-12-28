@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   clampMemoryLines,
+  clampMemorySections,
   createThread,
   formatThreadContext,
   MEMORY_BUDGET_LINES,
@@ -90,5 +91,40 @@ describe("需求线记忆 current.md/history（v0.4 §2.8）", () => {
     const clipped = formatThreadContext(th, "/tmp/adir", [], big);
     expect(clipped).toContain("记忆注入超 20KB 被截断");
     expect(clipped.length).toBeLessThan(MEMORY_INJECT_BUDGET_CHARS + 400);
+  });
+});
+
+// ---------- v0.5：节级预算钳制 + 晋升互斥锁 ----------
+
+describe("记忆 v0.5（节级预算 / 并发锁）", () => {
+  it("clampMemorySections：超预算时「当前状态」「未决」全保，「已确认结论」吃剩余预算", () => {
+    const build = (conclusionLines: number) =>
+      ["# 需求线记忆", "", "## 当前状态", "- 目标 X", "- 进行到 M3", "", "## 已确认结论", ...Array.from({ length: conclusionLines }, (_, i) => `- 结论 ${i}`), "", "## 未决与待确认", "- 待拍板 Y"].join("\n");
+    const clamped = clampMemorySections(build(300), 50);
+    expect(clamped).toContain("- 目标 X");
+    expect(clamped).toContain("- 进行到 M3");
+    expect(clamped).toContain("- 待拍板 Y"); // 关键两节全保
+    expect(clamped).toContain("「已确认结论」超预算截断");
+    expect(clamped.split("\n").length).toBeLessThan(80);
+    // 未超预算原样
+    const small = build(5);
+    expect(clampMemorySections(small, 500)).toBe(small);
+  });
+
+  it("晋升锁：并发第二会话 skip（pending 保留），锁释放后可晋升", async () => {
+    const { mkdirSync } = await import("node:fs");
+    const root = mkProject();
+    const th = createThread(root, "锁测试");
+    mkdirSync(join(root, ".genpi", "threads", th.id), { recursive: true });
+    // 人为持锁
+    const lockPath = join(root, ".genpi", "threads", th.id, ".promote.lock");
+    writeFileSync(lockPath, "999");
+    writeFileSync(memoryPendingPath(root, th.id), "# 需求线记忆\n\n## 当前状态\n- 并发写入");
+    expect(await promoteThreadMemory(root, th.id)).toBeNull(); // 锁在 → skip
+    expect(existsSync(memoryPendingPath(root, th.id))).toBe(true); // pending 未丢
+    rmSync(lockPath); // 释放
+    const r = await promoteThreadMemory(root, th.id);
+    expect(r).toEqual({ archived: false, lines: 4 });
+    expect(existsSync(lockPath)).toBe(false);
   });
 });

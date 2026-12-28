@@ -2,7 +2,7 @@
 // 背景（2026-12-27 实践反馈）：一个需求被拆成多个孤立 run——原型一个目录、PRD 一个目录、计划再一个目录，
 // 上下文只承接上一轮、PRD 批完也没有下一步；简单问句还因路由降级被做成 run/文件。
 // 引入 thread 后：同一会话/同一需求共享 threadId + 产物目录，每个 run 仍保留 run.json/phase-history 供审计。
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { PathId, RunId } from "../types";
 
@@ -287,6 +287,71 @@ export function clampMemoryLines(md: string, maxLines = MEMORY_BUDGET_LINES): st
   return `${lines.slice(0, maxLines).join("\n")}\n\n<!-- 超出 ${maxLines} 行预算被截断；更早内容见 history/ -->`;
 }
 
+/** 节级预算（§2.8）：「当前状态」「未决与待确认」全保（各自节内截断），「已确认结论」用剩余预算——
+ *  硬截前 500 行会让中段结论无声丢失，节级裁剪保证最关键的两节永远在场。纯函数可测。 */
+export const MEMORY_SECTION_BUDGETS: Record<string, number> = {
+  "当前状态": 30,
+  "已确认结论": 200,
+  "未决与待确认": 20,
+};
+
+export function clampMemorySections(md: string, totalBudget = MEMORY_BUDGET_LINES): string {
+  const lines = md.split("\n");
+  if (lines.length <= totalBudget) return md;
+  const header: string[] = [];
+  const sections: { name: string; lines: string[] }[] = [];
+  for (const line of lines) {
+    const m = /^## (.+)$/.exec(line.trim());
+    if (m && MEMORY_SECTION_BUDGETS[m[1]!.trim()] !== undefined) {
+      sections.push({ name: m[1]!.trim(), lines: [line] });
+      continue;
+    }
+    if (sections.length > 0) sections[sections.length - 1]!.lines.push(line);
+    else header.push(line);
+  }
+  const fixedBudget = sections.reduce((acc, s) => acc + (s.name === "已确认结论" ? 0 : MEMORY_SECTION_BUDGETS[s.name] ?? s.lines.length), 0);
+  const coreBudget = Math.max(20, totalBudget - header.length - fixedBudget);
+  const out: string[] = [...header];
+  for (const s of sections) {
+    const budget = s.name === "已确认结论" ? coreBudget : MEMORY_SECTION_BUDGETS[s.name] ?? s.lines.length;
+    out.push(...s.lines.slice(0, budget));
+    if (s.lines.length > budget) out.push(`<!-- 「${s.name}」超预算截断（${s.lines.length}→${budget} 行）；更早内容见 history/ -->`);
+  }
+  return out.join("\n");
+}
+
+/** 晋升互斥锁：同仓多 genpi 会话并发晋升互不覆盖（第二个会话 skip，pending 保留下轮晋升）；崩溃残留锁 30s 后可抢占。 */
+function acquirePromoteLock(dir: string): boolean {
+  const lock = join(dir, ".promote.lock");
+  try {
+    const fd = openSync(lock, "wx");
+    writeSyncStr(fd, `${process.pid}`);
+    closeSync(fd);
+    return true;
+  } catch {
+    try {
+      if (Date.now() - statSync(lock).mtimeMs > 30_000) {
+        unlinkSync(lock);
+        return acquirePromoteLock(dir);
+      }
+    } catch {
+      /* 抢占失败按锁在处理 */
+    }
+    return false;
+  }
+}
+function writeSyncStr(fd: number, s: string): void {
+  // node:fs 无 writeSync text 便捷形式（保留 buffer 语义）
+  writeFileSync(fd, s);
+}
+function releasePromoteLock(dir: string): void {
+  try {
+    unlinkSync(join(dir, ".promote.lock"));
+  } catch {
+    /* 幂等 */
+  }
+}
+
 export function readThreadMemory(projectRoot: string, threadId: string): string | null {
   try {
     const raw = readFileSync(memoryFilePath(projectRoot, threadId), "utf8");
@@ -308,6 +373,7 @@ export function promoteThreadMemory(
   const pending = memoryPendingPath(projectRoot, threadId);
   if (!existsSync(pending)) return null;
   mkdirSync(threadDir(projectRoot, threadId), { recursive: true });
+  if (!acquirePromoteLock(threadDir(projectRoot, threadId))) return null; // 并发会话：本轮跳过（pending 保留）
   const current = memoryFilePath(projectRoot, threadId);
   let archived = false;
   if (existsSync(current)) {
@@ -315,9 +381,10 @@ export function promoteThreadMemory(
     renameSync(current, join(threadHistoryDir(projectRoot, threadId), `${historyStamp(now)}.md`));
     archived = true;
   }
-  const content = clampMemoryLines(readFileSync(pending, "utf8"));
+  const content = clampMemorySections(readFileSync(pending, "utf8"));
   writeFileSync(current, content);
   rmSync(pending, { force: true });
+  releasePromoteLock(threadDir(projectRoot, threadId));
   return { archived, lines: content.split("\n").length };
 }
 

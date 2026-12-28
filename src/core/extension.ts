@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { Type } from "typebox";
 import type { InlineExtension } from "@earendil-works/pi-coding-agent";
-import { GuardSession, appendGuardLog, defaultExec, gitTurnChangedPaths, type Exec } from "./guard";
+import { GuardSession, appendGuardLog, appendJsonl, defaultExec, gitTurnChangedPaths, matchAnyPath, parseRiskGlobs, type Exec } from "./guard";
 import { appendTask, currentTasks, type TaskStatus } from "./tasks";
 import { createThread, currentThread, listThreads, promoteThreadMemory, readThreadMemory, readThread, setCurrentThread } from "../engine/threads";
 
@@ -18,6 +18,8 @@ export interface CoreExtensionOpts {
 
 /** 步数阈值（§2.5A 长任务护栏）：超过即提示「先落检查点」，只提示不阻断。 */
 export const LONG_TASK_STEP_THRESHOLD = 20;
+/** 隔离建议阈值（§A4 顾问形态）：变更文件数超过即建议开隔离分支 */
+export const ISOLATION_FILE_THRESHOLD = 50;
 
 export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtension {
   return {
@@ -43,6 +45,9 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
         });
       let stepsThisRun = 0;
       let nudgeShown = false;
+      let riskWarned = false; // 预警每回合一次（§B2 轻量形态：纠偏提前感知，收尾强制不变）
+      let isolationAdvised = false;
+      let riskGlobsCache: string[] | null = null; // agent_start 刷新
       const weakChanged = new Set<string>(); // 无 git 时的兜底数据源（edit/write 路径）
 
       let shutdownFn: (() => void) | null = null;
@@ -67,6 +72,9 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
         nudgeShown = false;
         // 回合基线（冒烟 20261228 修正）：本回合变更 = baseSha..HEAD 已提交 ∪ status 未提交——
         // 模型收尾 commit 后 status 为空，仅看 status 会使 guard 对已提交变更失明
+        riskWarned = false;
+        isolationAdvised = false;
+        riskGlobsCache = parseRiskGlobs(readCard("risk.md") ?? "");
         void (opts.exec ?? defaultExec)("git rev-parse HEAD", opts.projectRoot)
           .then((r) => {
             turnBaseSha = r.exitCode === 0 ? r.output.trim() || null : null;
@@ -79,21 +87,29 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
         stepsThisRun += 1;
       });
       // 弱钩子数据源（§2.8）：无 git 仓时以 edit/write 工具路径近似 diff；git 在则轮末 porcelain 为准
-      pi.on("tool_call", (event) => {
+      pi.on("tool_call", (event, ctx) => {
         try {
-          const input = (event as { input?: { path?: unknown; filePath?: unknown } }).input;
-          const path = input?.path ?? input?.filePath;
+          const ev = event as { input?: { path?: unknown; filePath?: unknown }; toolName?: string };
+          const path = ev.input?.path ?? ev.input?.filePath;
           if (typeof path === "string" && path) weakChanged.add(path.startsWith("/") ? path : join(opts.projectRoot, path));
+          // 预警（§B2 轻量形态）：写工具触及风险面 → 立即提示（收尾强制不变）；每回合至多一次
+          if (!riskWarned && riskGlobsCache && riskGlobsCache.length > 0 && (ev.toolName === "edit" || ev.toolName === "write") && typeof path === "string" && path) {
+            const rel = path.startsWith("/") ? path.slice(opts.projectRoot.length + 1) : path;
+            if (matchAnyPath([rel], riskGlobsCache).length > 0) {
+              riskWarned = true;
+              ctx?.ui?.notify?.(`⚠ 触及风险面：${rel}——收尾将跑 invariants.md 不变量`, "warning");
+            }
+          }
         } catch {
           /* 形状变化不阻塞 */
         }
       });
-      pi.on("agent_end", async (_event, ctx) => {
+      pi.on("agent_end", async (event, ctx) => {
         try {
           if (guard.halted) return;
           const gitPaths = await gitTurnChangedPaths(opts.projectRoot, turnBaseSha, opts.exec);
           const changed = gitPaths ?? [...weakChanged];
-          const outcome = await guard.evaluate(changed, {
+          const { outcome, hit } = await guard.evaluate(changed, {
             notify: (message, type) => ctx.ui.notify(message, type),
             sendRepair: (content) =>
               pi.sendMessage(
@@ -110,7 +126,33 @@ export function createGenpiCoreExtension(opts: CoreExtensionOpts): InlineExtensi
             nudgeShown = true;
             ctx.ui.notify(`🧭 长任务提示：本回合已 ${stepsThisRun} 步——建议先落检查点（commit + 更新任务清单）再继续`, "info");
           }
-          void outcome;
+          // 隔离建议（§A4 顾问形态）：变更文件过多 → 建议开隔离分支（每回合至多一次）
+          if (!isolationAdvised && changed.length > ISOLATION_FILE_THRESHOLD) {
+            isolationAdvised = true;
+            ctx.ui.notify(`🧭 大改动提示：本回合变更 ${changed.length} 个文件——建议开隔离分支（git switch -c genpi/<主题>）后再继续`, "warning");
+          }
+          // 记忆提醒（§C）：风险变更通过但模型没写记忆 → 提醒一次（防 current.md 老化）
+          if (outcome === "pass" && hit.length > 0 && !existsSync(join(genpiDir, "threads", currentThread(opts.projectRoot)?.id ?? "_", "memory.pending.md"))) {
+            ctx.ui.notify("📌 本次风险变更已通过不变量——结论可存需求线（写 memory.pending.md，引擎自动晋升 current.md）", "info");
+          }
+          // 用量留痕（§B4）：agent_end 消息聚合 assistant usage → usage.jsonl（stats 数据源）
+          try {
+            const msgs = (event as { messages?: unknown[] }).messages ?? [];
+            let input = 0;
+            let output = 0;
+            let any = false;
+            for (const m of msgs) {
+              const u = (m as { role?: string; usage?: { input?: number; output?: number } } | null)?.usage;
+              if ((m as { role?: string }).role === "assistant" && u && typeof u.input === "number" && typeof u.output === "number") {
+                input += u.input;
+                output += u.output;
+                any = true;
+              }
+            }
+            if (any) appendJsonl(genpiDir, "usage.jsonl", { ts: new Date().toISOString(), input, output });
+          } catch {
+            /* 用量失败不阻塞 */
+          }
         } catch {
           /* guard 失败不阻塞回合收尾 */
         }

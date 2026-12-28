@@ -12,20 +12,34 @@ export interface ExecResult {
   exitCode: number;
   output: string;
 }
-export type Exec = (cmd: string, cwd: string) => Promise<ExecResult>;
+export interface ExecOpts {
+  timeoutMs?: number;
+}
+export type Exec = (cmd: string, cwd: string, opts?: ExecOpts) => Promise<ExecResult>;
 
-export const defaultExec: Exec = async (cmd, cwd) => {
+export const defaultExec: Exec = async (cmd, cwd, opts) => {
+  const win = process.platform === "win32";
+  const finalCmd = win ? normalizeInvariantCmd(cmd, "win32") : cmd;
   try {
-    const r = await execAsync(cmd, { cwd, maxBuffer: 4 * 1024 * 1024 });
+    const r = await execAsync(finalCmd, { cwd, maxBuffer: 4 * 1024 * 1024, timeout: opts?.timeoutMs });
     return { exitCode: 0, output: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
   } catch (e) {
-    const err = e as { code?: number; stdout?: string; stderr?: string };
+    const err = e as { code?: number; stdout?: string; stderr?: string; killed?: boolean };
     return {
-      exitCode: typeof err.code === "number" ? err.code : 1,
-      output: `${err.stdout ?? ""}${err.stderr ?? ""}`.trim(),
+      exitCode: typeof err.code === "number" ? err.code : err.killed ? 124 : 1,
+      output: `${err.stdout ?? ""}${err.stderr ?? ""}`.trim() || (err.killed ? "(超时被终止)" : ""),
     };
   }
 };
+
+/** Windows 命令归一（纯函数）：POSIX 风格 `./gradlew` → `gradlew.bat`；其余原样——cmd 卡死/平台挂掉不再无声。 */
+export function normalizeInvariantCmd(cmd: string, platform: string = process.platform): string {
+  if (platform !== "win32") return cmd;
+  return cmd
+    .replace(/^\.\/gradlew(?=\s|$)/, "gradlew.bat")
+    .replace(/^\.\/mvnw(?=\s|$)/, "mvnw.cmd")
+    .replace(/^\.\//, "");
+}
 
 // ---------- glob（零依赖：** 跨目录、* 段内、? 单字符） ----------
 
@@ -79,18 +93,20 @@ export interface InvariantItem {
   id: string;
   desc: string;
   cmd: string;
+  /** 超时秒数（缺省 600；挂死命令不再卡死收尾） */
+  timeout?: number;
 }
 
 /** invariants.md：`- id:` 开条目，`desc:`/`cmd:` 续行；缺 cmd 的条目跳过。 */
 export function parseInvariants(md: string): InvariantItem[] {
   const out: InvariantItem[] = [];
-  let cur: { id: string; desc: string } | null = null;
+  let cur: { id: string; desc: string; timeout?: number } | null = null;
   for (const line of md.split("\n")) {
     const s = line.trim();
     if (!s || s.startsWith("#")) continue;
     const start = /^-\s+id:\s*(.+)$/.exec(s);
     if (start) {
-      cur = { id: start[1]!.trim().replace(/^["']|["']$/g, ""), desc: "" };
+      cur = { id: start[1]!.trim().replace(/^["']|["']$/g, ""), desc: "", timeout: undefined as number | undefined };
       continue;
     }
     if (!cur) continue;
@@ -99,10 +115,15 @@ export function parseInvariants(md: string): InvariantItem[] {
       cur.desc = d[1]!.trim().replace(/^["']|["']$/g, "");
       continue;
     }
+    const to = /^timeout:\s*(.+)$/.exec(s);
+    if (to && cur) {
+      cur.timeout = Number(to[1]!.trim());
+      continue;
+    }
     const c = /^cmd:\s*(.+)$/.exec(s);
     if (c) {
       const cmd = c[1]!.trim().replace(/^["']|["']$/g, "");
-      if (cmd) out.push({ id: cur.id || `INV-${out.length + 1}`, desc: cur.desc, cmd });
+      if (cmd) out.push({ id: cur.id || `INV-${out.length + 1}`, desc: cur.desc, cmd, timeout: cur.timeout });
       cur = null;
     }
   }
@@ -161,18 +182,36 @@ export interface InvariantRun {
   outputTail: string;
 }
 
+export const INVARIANT_DEFAULT_TIMEOUT_S = 600;
+
 export async function runInvariants(items: InvariantItem[], cwd: string, exec: Exec = defaultExec): Promise<InvariantRun[]> {
   const results: InvariantRun[] = [];
   for (const it of items) {
-    const r = await exec(it.cmd, cwd);
+    const timeoutMs = (it.timeout ?? INVARIANT_DEFAULT_TIMEOUT_S) * 1000;
+    const r = await exec(it.cmd, cwd, { timeoutMs });
     results.push({
       id: it.id,
       cmd: it.cmd,
       exitCode: r.exitCode,
-      outputTail: r.output.split("\n").slice(-12).join("\n").slice(-600),
+      outputTail: extractFailureTail(r.output),
     });
   }
   return results;
+}
+
+/** 失败输出智能提取（纯函数）：短输出原样；长输出优先取首个失败标记（FAIL/Error/✗/AssertionError/error TS）到末尾
+ *  ——大测试失败时模型拿到的是错误段而不是被截掉错误的前 600 字符。 */
+export function extractFailureTail(output: string, max = 600): string {
+  const text = output.trim();
+  if (text.length <= max) return text;
+  const lines = text.split("\n");
+  const mark = lines.findIndex((l) => /(FAIL|AssertionError|✗|✕|Error:|error TS|Error TS)/.test(l));
+  const from = mark >= 0 ? mark : Math.max(0, lines.length - 12);
+  return lines
+    .slice(from)
+    .join("\n")
+    .slice(-max)
+    .trim();
 }
 
 export function buildRepairContent(hit: string[], results: InvariantRun[], rounds: number, maxRounds: number): string {
@@ -224,17 +263,19 @@ export class GuardSession {
       : `guard：监听中（修复轮 ${this.repairRounds}/${this.maxRounds}）`;
   }
 
-  async evaluate(changedPaths: string[], ui: GuardUiHooks): Promise<GuardOutcome> {
-    if (this.halted) return "halt";
+  async evaluate(changedPaths: string[], ui: GuardUiHooks): Promise<{ outcome: GuardOutcome; hit: string[] }> {
+    if (this.halted) return { outcome: "halt", hit: [] };
     const riskMd = this.deps.readCard("risk.md");
     const invMd = this.deps.readCard("invariants.md");
     const globs = riskMd ? parseRiskGlobs(riskMd) : [];
     const items = invMd ? parseInvariants(invMd) : [];
-    if (globs.length === 0 || items.length === 0) return "idle"; // 未配置卡 → 钩子不设防（init 生成）
-    const hit = matchAnyPath(changedPaths, globs);
+    if (globs.length === 0 || items.length === 0) return { outcome: "idle", hit: [] }; // 未配置卡 → 钩子不设防（init 生成）
+    // 引擎自写路径不触发（防自咬：guard-log/tasks/记忆晋升命中 "**" 类宽风险面——冒烟 20261228 实测）
+    const ownFree = changedPaths.filter((p) => !p.replace(/\\/g, "/").includes(".genpi/"));
+    const hit = matchAnyPath(ownFree, globs);
     if (hit.length === 0) {
       this.repairRounds = 0;
-      return "idle";
+      return { outcome: "idle", hit: [] };
     }
     const results = await runInvariants(items, this.deps.cwd, this.deps.exec);
     this.deps.log({ ts: new Date().toISOString(), hit, results });
@@ -242,29 +283,33 @@ export class GuardSession {
     if (failed.length === 0) {
       ui.notify(`✅ 不变量 ${results.length} 条全部通过（风险面 ${hit.length} 个文件）`, "info");
       this.repairRounds = 0;
-      return "pass";
+      return { outcome: "pass", hit };
     }
     this.repairRounds += 1;
     if (this.repairRounds >= this.maxRounds) {
       this.halted = true;
       this.deps.log({ ts: new Date().toISOString(), halted: true, rounds: this.repairRounds });
       ui.notify(`⛔ 不变量连续 ${this.repairRounds} 轮未过，已硬停收尾——/genpi-guard reset 恢复`, "error");
-      return "halt";
+      return { outcome: "halt", hit };
     }
     ui.notify(`⚠ 不变量 ${failed.length}/${results.length} 未过，修复轮 ${this.repairRounds}/${this.maxRounds}`, "warning");
     ui.sendRepair(buildRepairContent(hit, results, this.repairRounds, this.maxRounds));
-    return "repair";
+    return { outcome: "repair", hit };
   }
 }
 
 /** 钩子留痕（§2.8 证据链）：.genpi/guard-log.jsonl——stats 新口径（触发率/首过率/修复轮）数据源。 */
-export function appendGuardLog(genpiDir: string, record: Record<string, unknown>): void {
+export function appendJsonl(genpiDir: string, file: string, record: Record<string, unknown>): void {
   try {
     mkdirSync(genpiDir, { recursive: true });
-    appendFileSync(join(genpiDir, "guard-log.jsonl"), JSON.stringify(record) + "\n");
+    appendFileSync(join(genpiDir, file), JSON.stringify(record) + "\n");
   } catch {
     /* 日志失败不阻塞主流程 */
   }
+}
+
+export function appendGuardLog(genpiDir: string, record: Record<string, unknown>): void {
+  appendJsonl(genpiDir, "guard-log.jsonl", record);
 }
 
 export function guardLogPath(genpiDir: string): string {

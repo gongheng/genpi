@@ -279,3 +279,30 @@ export function formatGuardStats(g: GuardStats): string {
     `  触发 ${g.triggered} 次 · 首过率 ${rate} · 进入修复 ${g.failed} 次 · 硬停 ${g.halted} 次`,
   ].join("\n");
 }
+
+// ---------- v0.5 用量统计（§B4）：usage.jsonl（agent_end 聚合 assistant usage） ----------
+
+export interface UsageStats {
+  records: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export function computeUsageStats(lines: { input?: number; output?: number }[]): UsageStats {
+  let input = 0;
+  let output = 0;
+  let records = 0;
+  for (const l of lines) {
+    if (typeof l.input === "number" && typeof l.output === "number") {
+      input += l.input;
+      output += l.output;
+      records += 1;
+    }
+  }
+  return { records, inputTokens: input, outputTokens: output };
+}
+
+export function formatUsageStats(u: UsageStats): string {
+  if (u.records === 0) return "用量统计：尚无记录（usage.jsonl 为空——有对话回合后自动累计）";
+  return `用量统计：${u.records} 回合 · 输入 ${u.inputTokens.toLocaleString()} tok · 输出 ${u.outputTokens.toLocaleString()} tok`;
+}
